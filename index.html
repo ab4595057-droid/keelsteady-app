@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="keelsteady-revision" content="2026.12.13-1">
+<meta name="keelsteady-revision" content="2026.12.13-2">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>KeelSteady AI</title>
 <script async src="https://telegram.org/js/telegram-web-app.js"></script>
@@ -311,7 +311,10 @@ function aiAccountCard(d) {
   const ex = aiEx(), title = "Счёт " + aiExName(ex);
   const a = aiInit() && AIS.accAuth === aiInit() && AIS.acc?.exchange === ex ? AIS.acc : null;
   if (!a) return `<div class="card"><h2>${title}</h2><p class="muted">${esc(AIS.accErr || (aiInit() ? "Читаю данные " + aiExName(ex) + "…" : "Откройте приложение в Telegram для просмотра позиций."))}</p></div>`;
-  if (a.connection_verified === false) return `<div class="card"><h2>${title}</h2><p class="muted">${a.connection_status === "stored" ? "Подключение сохранено. Проверка биржи, баланса и позиций недоступна в HALTED." : "Подключение не сохранено."}</p></div>`;
+  if (verifiedAccount(a)) return `<div class="card"><h2>${title}</h2>
+    ${kvText("Капитал · USDT",moneyText(a.usdt_total))}${kvText("Свободный баланс",moneyText(a.usdt_free))}
+    ${kvText("Маржа",moneyText(a.used_margin))}</div>`;
+  if (a.connection_verified === false) return `<div class="card"><h2>${title}</h2><p class="muted">${a.connection_status === "stored" ? "Подключение сохранено. Баланс и позиции пока не подтверждены." : "Подключение не сохранено."}</p></div>`;
   const others = (a.exchanges || []).filter(x => x !== ex).map(aiExName).join(", ");
   if (!a.connected) return `<div class="card"><h2>${title}</h2><p class="muted">${aiExName(ex)} не подключена. У каждой биржи свой ключ без права вывода. Подключение доступно во вкладке «Биржа».${others ? " Уже подключена: " + esc(others) + "." : ""}</p></div>`;
   const pos = (a.positions || []).map(x => `<div class="sum"><div class="kv" style="margin-top:0"><span><b>${esc(String(x.symbol).split("/")[0])}</b> · ${aiSide(x.side)} ${finite(x.lev) ? "×" + aiNum(x.lev,0) : "—"}</span>${x.upnl == null ? "—" : aiPnl(x.upnl)}</div>
@@ -545,11 +548,6 @@ function presentAccount(ex) {
   const a = premium.accounts[ex];
   return a && a.exchange === ex && a.ok === true && !a.error && a.simulation !== true && freshData(premium.asOf.accounts[ex]) ? a : null;
 }
-function reportFor(ex) {
-  if (!aiInit() || premium.auth !== aiInit()) return null;
-  const v = premium.live[ex];
-  return v && v.ok === true && v.exchange === ex && !v.error && v.simulation !== true && freshData(premium.asOf.live[ex]) ? v : null;
-}
 const freshData = (stamp, maxAge = 90000) => finite(stamp) && stamp > 0 && Date.now() >= stamp && Date.now() - stamp <= maxAge;
 const signedOverview = () => aiInit() && AIS.auth === aiInit() && freshData(AIS.at) ? currentOverview() : null;
 const mayAdmin = () => signedOverview()?.admin_authorized === true;
@@ -587,19 +585,39 @@ async function refreshPremium(force = false) {
   if (premium === bucket && aiInit() === auth && !document.activeElement?.matches?.("input")) render();
 }
 function sumMetric(get) {
-  const accounts = venues.map(ex => [ex,presentAccount(ex)]);
-  if (accounts.some(([, a]) => !a || a.simulation === true)) return null;
-  const connected = accounts.filter(([, a]) => a.connected === true);
-  if (!connected.length || accounts.some(([, a]) => typeof a.connected !== "boolean")) return null;
-  const values = connected.map(([ex, a]) => get(a, ex));
-  return values.every(finite) ? values.reduce((total, v) => total + v, 0) : null;
+  const accounts = completeAccountScope();
+  if (!accounts.length) return null;
+  const values = accounts.map(get);
+  const total = values.reduce((sum, value) => sum + value, 0);
+  return values.every(finite) && finite(total) ? total : null;
+}
+function verifiedAccount(account) {
+  return account?.connected === true && account.account_verified === true &&
+    ["mainnet","testnet"].includes(account.account_network) && freshData(account.as_of_ms);
+}
+function completeAccountScope() {
+  const all = venues.map(presentAccount);
+  if (all.some(a => a?.connected !== false && !verifiedAccount(a))) return [];
+  const accounts = all.filter(verifiedAccount);
+  const at = accounts.map(a => a.as_of_ms);
+  if (new Set(accounts.map(a => a.account_network)).size > 1 || Math.max(...at) - Math.min(...at) > 10000) return [];
+  return accounts;
+}
+function dashboardEquity() {
+  const scope = completeAccountScope();
+  if (!scope.length || scope.some(a => !Array.isArray(a.equity_history))) return [];
+  const series = scope.map(a => new Map(a.equity_history));
+  return [...series[0]].flatMap(([ts]) => {
+    const values = series.map(s => s.get(ts));
+    const total = values.reduce((sum, value) => sum + value, 0);
+    return values.every(finite) && finite(total) ? [[ts, total]] : [];
+  });
 }
 function moneyMetrics(portfolio = false) {
   const total = sumMetric(a => a.usdt_total), free = sumMetric(a => a.usdt_free);
-  const pnl = sumMetric((a, ex) => reportFor(ex)?.pnl_day);
-  const realised = sumMetric((a, ex) => reportFor(ex)?.total);
-  const unrealised = sumMetric(a => Array.isArray(a.positions) && a.positions.every(v => finite(v.upnl))
-    ? a.positions.reduce((sum, v) => sum + v.upnl, 0) : null);
+  const pnl = sumMetric(a => a.pnl_day);
+  const realised = sumMetric(a => a.realized_pnl);
+  const unrealised = sumMetric(a => a.unrealized_pnl);
   const margin = sumMetric(a => a.used_margin);
   const data = portfolio ? [
     ["wallet","Капитал · USDT",total],["layers","Свободный баланс",free],["grid","Используемая маржа",margin],
@@ -613,10 +631,12 @@ function chartData(raw, range, candle = false) {
   if (raw?.confirmed !== true || !Array.isArray(raw.points)) return [];
   const width = candle ? 5 : 2;
   const clean = raw.points.filter(row => Array.isArray(row) && row.length === width && row.every(finite) && row[0] > 0 && row[0] <= 8.64e15
-    && (candle ? row[3] > 0 && row[3] <= Math.min(row[1],row[4]) && row[2] >= Math.max(row[1],row[4]) : row[1] >= 0));
+    && (candle ? row[3] > 0 && row[3] <= Math.min(row[1],row[4]) && row[2] >= Math.max(row[1],row[4]) : row[0] <= Date.now()));
   const unique = [...new Map(clean.map(row => [row[0],row])).values()].sort((a,b) => a[0]-b[0]);
-  const days = RANGES[range], last = unique.at(-1)?.[0];
-  return unique.filter(row => !days || row[0] >= last - days*86400000).slice(-240);
+  const days = RANGES[range];
+  const covered = unique.filter(row => !days || row[0] >= Date.now() - days*86400000);
+  if (covered.length <= 240) return covered;
+  return Array.from({length:240}, (_, i) => covered[Math.floor(i * (covered.length-1) / 239)]);
 }
 function dataChart(points, candle = false) {
   const lows = points.map(v => v[candle ? 3 : 1]), highs = points.map(v => v[candle ? 2 : 1]);
@@ -645,11 +665,12 @@ function dataChart(points, candle = false) {
   return `<svg class="chart" viewBox="0 0 700 200" role="img" aria-label="${candle ? "Свечной график" : "График капитала"}">${grid}${graph}${times}</svg>`;
 }
 function equityCard(home = false) {
-  const series = signedOverview()?.equity_history;
+  const accountNetwork = completeAccountScope()[0]?.account_network;
+  const series = {confirmed:true, points:dashboardEquity()};
   const points = chartData(series, windowRange);
   const start = points[0]?.[1];
   const delta = points.length > 1 ? points.at(-1)[1] - start : null;
-  return `<section class="card${home ? " capital-card" : ""}">${cardHead(home ? "Капитал Futures" : "Динамика капитала", '<span class="muted">USDT</span>')}
+  return `<section class="card${home ? " capital-card" : ""}">${cardHead(home ? "Капитал Futures" : "Динамика капитала", '<span class="muted">USDT' + (accountNetwork === "testnet" ? " · Testnet" : "") + '</span>')}
     ${home ? `<strong class="capital-total">${usdt(sumMetric(a => a.usdt_total))}</strong>` : ""}
     ${home && finite(delta) ? `<p class="capital-delta ${delta < 0 ? "dn" : delta > 0 ? "up" : "muted"}">${usdt(delta,true)}${start > 0 ? ` <b>${delta > 0 ? "+" : ""}${aiNum(delta/start*100,2)}%</b>` : ""} <span class="muted">Изменение капитала · ${windowRange}</span></p>` : ""}
     ${points.length > 1 ? dataChart(points) : emptyBox("Подтверждённая история капитала недоступна за этот период.")}
@@ -677,9 +698,11 @@ const agentGlyph = name => ["liquidity","quant","arbitrage"].includes(name)
 const STATUS_UI = {
   ACTIVE:["На связи","good"], OBSERVING:["Наблюдение","good"], DEGRADED:["Ограничено","warn-tone"],
   OFFLINE:["Нет связи","bad"], OFF:["Отключён",""], NOT_IMPLEMENTED:["В разработке",""],
-  NOT_CONNECTED:["Не подключён",""], RESTRICTED:["Ограничено","warn-tone"], UNKNOWN:["Нет подтверждения",""]
+  NOT_CONNECTED:["Не подключён",""], RESTRICTED:["Ограничено","warn-tone"], UNKNOWN:["Нет подтверждения",""],
+  HALTED:["HALTED","warn-tone"]
 };
-const coreSnapshot = () => aiInit() && premium.auth === aiInit() && premium.core?.exchange === aiEx() ? premium.core : null;
+const coreSnapshot = () => aiInit() && premium.auth === aiInit() && premium.core?.exchange === aiEx() &&
+  freshData(premium.core.generated_at * 1000) ? premium.core : null;
 const multiSnapshot = (snapshot = coreSnapshot()) => {
   const view = snapshot?.multi_strategy;
   return view?.version === 1 && finite(view.generated_at) && freshData(view.generated_at * 1000) ? view : null;
@@ -689,15 +712,16 @@ const kvText = (label,value) => `<div class="kv"><span>${esc(label)}</span><b>${
 const displayTime = (stamp,age) => finite(stamp) && freshData(stamp * 1000,age) ? new Date(stamp * 1000).toLocaleString("ru-RU") : null;
 function agentInfo(id, snapshot = coreSnapshot()) {
   const item = AGENTS.find(v => v[0] === id);
-  if (!item) return {label:"KEEL CORE", state:AIS.d?.execution_available === false ? "OFF" : "UNKNOWN",
-    detail:AIS.d?.execution_available === false ? "Новые реальные входы ожидают подключения авторизованного исполнителя." : "Подтверждённый допуск к исполнению недоступен."};
+  if (!item) {
+    const halted = snapshot?.core?.execution_mode === "HALTED";
+    return {label:"KEEL CORE", state:halted ? "HALTED" : "UNKNOWN",
+      detail:halted ? "Новые ордера отключены." : "Подтверждённый допуск к исполнению недоступен."};
+  }
   if (snapshot?.multi_strategy) {
     const current = agentReadback(id,snapshot);
     return {label:item[1], state:current.runtime, detail:current.reason || item[4]};
   }
-  if (id === "wallet_ai") return {label:item[1], state:"NOT_IMPLEMENTED", detail:item[4]};
-  const status = Array.isArray(snapshot?.agents) ? snapshot.agents.find(a => a?.id === id) : null;
-  return {label:item[1], state:Object.hasOwn(STATUS_UI,status?.status) ? status.status : "UNKNOWN", detail:status?.reason || item[4]};
+  return {label:item[1], state:"UNKNOWN", detail:item[4]};
 }
 function agentReadback(id,snapshot = coreSnapshot()) {
   const view = multiSnapshot(snapshot);
@@ -762,19 +786,18 @@ function coreCard() {
     <button class="mini-action agent-directory-link" data-pv="agents">Все AI-агенты</button></section>`;
 }
 function subscriptionCard() {
-  const a = AIS.d?.access, active = a?.ok === true;
+  if (mayAdmin()) return `<section class="card">${cardHead("Администратор", statusPill("Доступ открыт", "good"))}<p class="muted">Подписка не требуется</p><button class="ghost" style="margin-top:12px" data-pv="sub">Сведения о доступе</button></section>`;
+  const a = signedOverview()?.access, active = a?.ok === true;
   return `<section class="card">${cardHead("Подписка", statusPill(!a ? "Проверяется" : active ? "Активна" : a.status === "error" ? "Недоступна" : "Нет доступа", active ? "good" : "warn-tone"))}
     <p class="muted">${a?.until ? "Действует до " + esc(a.until) : active ? "Доступ к настройкам AI Trading" : "Срок действия не подтверждён"}</p>
     <button class="ghost" style="margin-top:12px" data-pv="sub">Управление подпиской</button></section>`;
 }
 function allocationCard() {
   const items = venues.map(ex => [ex,presentAccount(ex)]);
-  const complete = items.every(([,a]) => a && (a.connected === false ||
-    (a.connected === true && a.simulation !== true && finite(a.usdt_total) && a.usdt_total >= 0)));
-  const sum = complete ? items.reduce((n,[,a]) => n + (a.connected ? a.usdt_total : 0),0) : 0;
+  const sum = sumMetric(a => a.usdt_total >= 0 ? a.usdt_total : null);
   return `<section class="card">${cardHead("Распределение по биржам")}
     ${sum > 0 ? `<div class="allocation" aria-label="Доли капитала">${items.map(([,a]) => `<span style="width:${a.connected ? 100*a.usdt_total/sum : 0}%"></span>`).join("")}</div>` : ""}
-    ${items.map(([ex,a]) => `<div class="kv"><span>${aiExName(ex)}</span><b>${a?.connected && a.simulation !== true ? usdt(a.usdt_total) : a?.connected === false ? "Не подключена" : "—"}</b></div>`).join("")}</section>`;
+    ${items.map(([ex,a]) => `<div class="kv"><span>${aiExName(ex)}</span><b>${verifiedAccount(a) ? usdt(a.usdt_total) : a?.connected === false ? "Не подключена" : "—"}</b></div>`).join("")}</section>`;
 }
 function walletCard() {
   return `<section class="card wallet">${cardHead("Wallet AI", statusPill("В разработке"))}
@@ -905,22 +928,21 @@ function aiPanel() {
 }
 function marketStrip() {
   const data = signedOverview();
-  const quotes = new Map(confirmedRows(data?.market_quotes).filter(q => q && /^[A-Z0-9]{2,10}$/.test(q.symbol)
+  const venue = aiEx();
+  const quotes = new Map(confirmedRows(data?.market_quotes).filter(q => q && q.exchange === venue && freshData(q.ts_ms)
     && finite(q.price_usdt) && q.price_usdt > 0).map(q => [q.symbol,q]));
-  if (/^[A-Z0-9]{2,10}$/.test(data?.coin?.base) && finite(data.coin.price) && data.coin.price > 0 && !quotes.has(data.coin.base))
-    quotes.set(data.coin.base,{price_usdt:data.coin.price});
-  const symbols = [...new Set(["BTC","ETH","SOL","BNB","XRP",...quotes.keys()])].slice(0,10);
+  const symbols = ["BTC","ETH","SOL","BNB","XRP"];
   return `<section class="market-strip" aria-label="Котировки в USDT">${symbols.map((symbol,i) => {
     const q = quotes.get(symbol), change = q?.change_pct_24h;
     return `<div class="quote"><span class="quote-mark" aria-hidden="true" data-coin="${i%5}">${symbol.slice(0,1)}</span>
-      <div><b>${symbol}</b><span>${q ? usdt(q.price_usdt) : "Нет котировки"}</span></div>
+      <div><b>${symbol}</b><span>${q ? aiNum(q.price_usdt,q.price_usdt < 1 ? 4 : 2) + " USDT · " + aiExName(venue) : "Нет котировки"}</span></div>
       ${finite(change) ? `<small class="${change < 0 ? "dn" : change > 0 ? "up" : "muted"}">${change > 0 ? "+" : ""}${aiNum(change,2)}%</small>` : ""}</div>`;
   }).join("")}</section>`;
 }
 function intelligenceFeed() {
   const agents = new Map(AGENTS.map(a => [a[0],a]));
   const events = confirmedRows(coreSnapshot()?.intelligence_feed).filter(e => e && agents.has(e.agent)
-    && e.agent !== "wallet_ai" && finite(e.ts_ms) && e.ts_ms > 0 && e.ts_ms <= Date.now()
+    && freshData(e.ts_ms, 86400000)
     && typeof e.summary === "string" && e.summary.trim()).sort((a,b) => b.ts_ms-a.ts_ms).slice(0,6);
   return `<section class="card intelligence">${cardHead("AI Intelligence Feed",icon("pulse"))}
     ${events.length ? `<ol class="event-list">${events.map(e => {
@@ -933,14 +955,16 @@ function intelligenceFeed() {
 }
 function activePositions() {
   const accounts = venues.map(ex => [ex,presentAccount(ex)]);
-  const positions = accounts.flatMap(([ex,a])=>a?.connected === true && Array.isArray(a.positions) ? a.positions
+  const positions = accounts.flatMap(([ex,a])=>verifiedAccount(a) && Array.isArray(a.positions) ? a.positions
     .filter(p=>p && typeof p.symbol === "string" && p.symbol).map(p=>({ex,p})) : []);
-  const complete = accounts.every(([,a]) => a?.connected === false || a?.connected === true && Array.isArray(a.positions));
+  const complete = completeAccountScope();
+  const unlinked = accounts.every(([,a]) => a?.connected === false);
+  const known = complete.length > 0 && complete.every(a => Array.isArray(a.positions));
   return `<section class="card positions-summary">${cardHead("Открытые позиции",icon("layers"))}
     ${positions.length ? `<ul>${positions.map(({ex,p})=>`<li><span><b>${esc(p.symbol.split("/")[0])} · ${aiSide(p.side)}</b>
       <small>${aiExName(ex)} · ${esc(p.qty ?? "—")}</small></span><strong class="${p.upnl < 0 ? "dn" : p.upnl > 0 ? "up" : ""}">${usdt(p.upnl,true)}</strong></li>`).join("")}</ul>`
-      : `<p class="muted">${complete ? "Открытых позиций нет." : "Состояние позиций не подтверждено."}</p>`}
-    ${positions.length && !complete ? '<p class="muted">Данные части бирж недоступны.</p>' : ""}
+      : `<p class="muted">${known ? "Открытых позиций нет." : unlinked ? "Нет подключённых счетов." : "Состояние позиций не подтверждено."}</p>`}
+    ${positions.length && !known ? '<p class="muted">Данные части бирж недоступны.</p>' : ""}
     <button class="ghost" data-tab="port">Открыть портфель</button></section>`;
 }
 function systemCard() {
@@ -1270,14 +1294,14 @@ async function refreshCommercialLink() {
 
 function me() {
   const REF = refData(), u = profileUser(), nm = [u.first_name, u.last_name].filter(Boolean).join(" ").trim() || u.username || trText("Участник"), lc = D.lc || {rq: 0, un: ""}, ex = D.ex || {st: 0};
-  const today = new Date().toISOString().slice(0, 10), lok = !lc.rq || lc.un >= today, adm = mayAdmin();
+  const today = new Date().toISOString().slice(0, 10), accountAccess = signedOverview()?.access, adm = mayAdmin();
   if (pv === "commercial") {
     const access = (aiInit() && commercialLinkStatus?.signed === aiInit() ? commercialLinkStatus.access : null)
       || signedOverview()?.access;
     const ref = profileUser().id ? refData() : null;
     return pageHead("KeelSteady AI","Аккаунт и подписка") + `<div class="strategy-grid">
       <section class="card">${cardHead("Подписка")}${kvText("Действует до",access?.until || null)}
-        ${kvText("Текущий тариф",null)}${kvText("История платежей",null)}
+        ${kvText("Текущий тариф",adm ? "Администратор" : null)}${kvText("История платежей",null)}
         <button class="ghost" data-pv="sub">Управление действующей подпиской</button></section>
       <section class="card">${cardHead("Безопасность и сессии")}
         ${kvText("Вход",profileUser().id ? "Подписанная сессия Telegram" : null)}
@@ -1294,7 +1318,8 @@ function me() {
   if (pv === "strategies") return strategyDirectory();
   if (pv === "analytics") return analyticsPage();
   if (pv === "sub") {
-    const free = !lc.rq, til = lc.un && lc.un >= today ? lc.un : "";
+    if (adm) return sub("Подписка", `<div class="card plan"><div class="d">Администратор</div><div class="muted">Доступ без срока действия. Оплата и продление не требуются.</div></div>`);
+    const free = !lc.rq, til = accountAccess?.ok === true && accountAccess.until >= today ? accountAccess.until : "";
     const msg = encodeURIComponent((lang === "en" ? "I would like a subscription: " + PLAN.days + " days, " + PLAN.usdt + " USDT. My ID: " : "Хочу оформить подписку: " + PLAN.days + " дней, " + PLAN.usdt + " USDT. Мой ID: ") + (uid() || ""));
     const tri = lc.rq && lc.tr && !til ? `<div class="card"><h2>Попробуйте бесплатно</h2><p class="muted">Пробный период: настройки AI Trading и подключение бирж. Нужна подписка на наш канал в Telegram. Один раз на аккаунт.</p><button class="ghost" data-ch="1" style="margin-top:10px">Подписаться на канал</button><button class="go" data-trial="1" style="margin-top:8px">Начать пробный период</button></div>` : "";
     return sub("Подписка", `<div class="card plan"><div class="d">${PLAN.days} дней</div><div class="p">${PLAN.usdt} USDT</div><div class="muted">${free ? "Сейчас доступ бесплатный. Платная подписка откроется позже." : adm ? "Администратор: подписка не нужна, доступ без ограничений" : til ? "Подписка активна до " + esc(til) : "Подписка не оформлена"}</div>${!free && !adm && til ? '<div class="muted" style="margin-top:6px">Разовая оплата, автопродления нет: повторных списаний не будет, после этой даты доступ закончится сам.</div><div class="muted" style="margin-top:4px">За день до окончания бот пришлёт напоминание, если включена реальная торговля.</div>' : ""}</div>
@@ -1329,7 +1354,7 @@ function me() {
   ${row("ok", "g", "Risk Manager", "Профиль ограничений", 'data-pv="risk"')}
   ${row("wallet", "g", "Wallet AI", "Solana Smart Money · в разработке", 'data-pv="wallet"')}
   ${adm ? row("key", "g", "Администрирование", "Панель в Telegram", 'data-admin="1"') : ""}
-  ${!lc.rq ? row("ok", "g", "Подписка", "Сейчас бесплатно: доступ открыт", 'data-pv="sub"') : adm ? row("ok", "g", "Администратор", "Подписка не нужна, доступ без ограничений", 'data-pv="sub"') : lok ? row("ok", "g", "Подписка активна", "Действует до " + esc(lc.un), 'data-pv="sub"') : row("x", "r", "Подписка не оформлена", lc.tr ? "Можно попробовать бесплатно" : PLAN.days + " дней за " + PLAN.usdt + " USDT", 'data-pv="sub"', '<span class="act">Оформить ↗</span>')}
+  ${adm ? row("ok", "g", "Администратор", "Подписка не требуется", 'data-pv="sub"') : accountAccess?.ok === true ? row("ok", "g", "Подписка активна", accountAccess.until ? "Действует до " + esc(accountAccess.until) : "Доступ подтверждён", 'data-pv="sub"') : row("x", "r", "Подписка", accountAccess?.status === "expired" ? "Срок действия истёк" : "Статус доступа не подтверждён", 'data-pv="sub"')}
   ${row("gift", "y", "Реферальная программа", REF.r + "% от оплаты подписки друзей", 'data-pv="ref"')}
   ${row("doc", D.rep ? "g" : "", "Ежедневный отчёт", D.rep ? "Включён · 11:00 UTC+5" : "Выключен", 'data-rep="1"', `<span class="act">${D.rep ? "Выключить" : "Включить"}</span>`)}
   ${row("tg", "y", "Наш канал в Telegram", "Новости и обновления: подпишитесь", 'data-ch="1"')}
