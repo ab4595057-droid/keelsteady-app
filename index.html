@@ -762,7 +762,8 @@ function coreCard() {
     <button class="mini-action agent-directory-link" data-pv="agents">Все AI-агенты</button></section>`;
 }
 function subscriptionCard() {
-  const a = AIS.d?.access, active = a?.ok === true;
+  if (mayAdmin()) return `<section class="card">${cardHead("Администратор", statusPill("Доступ открыт", "good"))}<p class="muted">Подписка не требуется</p><button class="ghost" style="margin-top:12px" data-pv="sub">Сведения о доступе</button></section>`;
+  const a = signedOverview()?.access, active = a?.ok === true;
   return `<section class="card">${cardHead("Подписка", statusPill(!a ? "Проверяется" : active ? "Активна" : a.status === "error" ? "Недоступна" : "Нет доступа", active ? "good" : "warn-tone"))}
     <p class="muted">${a?.until ? "Действует до " + esc(a.until) : active ? "Доступ к настройкам AI Trading" : "Срок действия не подтверждён"}</p>
     <button class="ghost" style="margin-top:12px" data-pv="sub">Управление подпиской</button></section>`;
@@ -1294,6 +1295,7 @@ function me() {
   if (pv === "strategies") return strategyDirectory();
   if (pv === "analytics") return analyticsPage();
   if (pv === "sub") {
+    if (adm) return sub("Подписка", `<div class="card plan"><div class="d">Администратор</div><div class="muted">Доступ без срока действия. Оплата и продление не требуются.</div></div>`);
     const free = !lc.rq, til = lc.un && lc.un >= today ? lc.un : "";
     const msg = encodeURIComponent((lang === "en" ? "I would like a subscription: " + PLAN.days + " days, " + PLAN.usdt + " USDT. My ID: " : "Хочу оформить подписку: " + PLAN.days + " дней, " + PLAN.usdt + " USDT. Мой ID: ") + (uid() || ""));
     const tri = lc.rq && lc.tr && !til ? `<div class="card"><h2>Попробуйте бесплатно</h2><p class="muted">Пробный период: настройки AI Trading и подключение бирж. Нужна подписка на наш канал в Telegram. Один раз на аккаунт.</p><button class="ghost" data-ch="1" style="margin-top:10px">Подписаться на канал</button><button class="go" data-trial="1" style="margin-top:8px">Начать пробный период</button></div>` : "";
