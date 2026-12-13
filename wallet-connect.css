@@ -1,0 +1,25 @@
+.kc-wallet-panel {
+  background: linear-gradient(155deg, #16221f, #101616 66%);
+  border: 1px solid #31574b;
+  border-radius: 16px;
+  padding: clamp(14px, 3vw, 22px);
+  color: #e7f3ed;
+  min-width: 0;
+}
+.kc-wallet-panel h3 { margin: 0 0 12px; }
+.kc-wallet-panel label, .kc-wallet-panel p { font-size: .9rem; }
+.kc-wallet-panel select {
+  display: block; width: 100%; margin: 6px 0 12px; padding: 9px;
+  border: 1px solid #4d786b; border-radius: 8px; background: #101616;
+  color: #effdf5;
+}
+.kc-wallet-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 7px; }
+.kc-wallet-panel button {
+  margin: 0; padding: 8px; background: #1d4538; color: #e8fff3;
+  border: 1px solid #50947b; border-radius: 8px; white-space: normal;
+}
+.kc-wallet-panel button:disabled { background: #1d2724; color: #a4b7af; opacity: 1; border-color: #3b554c; }
+.kc-wallet-panel :is(button,select):focus-visible { outline: 2px solid #75eac0; outline-offset: 3px; }
+.kc-wallet-panel p { margin: 8px 0 0; overflow-wrap: anywhere; }
+.kc-wallet-panel p:empty { display: none; }
+.kc-wallet-panel .kc-wallet-badge { color: #9ff4ce; letter-spacing: .08em; margin-bottom: 12px; }
