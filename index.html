@@ -2,25 +2,15 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="keelsteady-revision" content="2026.12.14-1">
+<meta name="keelsteady-revision" content="2026.12.13-2">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>KeelSteady AI</title>
 <script async src="https://telegram.org/js/telegram-web-app.js"></script>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src https://70-34-209-15.sslip.io; base-uri 'none'; form-action 'none'">
 <link rel="stylesheet" href="premium.css">
 <link rel="stylesheet" href="wallet-connect.css">
-<link rel="stylesheet" href="subscriber-panel.css">
-<script src="subscriber-panel.js"></script>
-<link rel="stylesheet" href="admin-panel.css">
-<script src="admin-panel.js"></script>
-<link rel="stylesheet" href="notification-panel.css">
-<script src="notification-panel.js"></script>
-<link rel="stylesheet" href="analytics-panel.css">
-<script src="analytics-panel.js"></script>
-<script src="candidate-panels.js"></script>
 </head>
 <body>
-<main id="app"><p class="note">Локальный кандидат · HALTED · EXECUTOR OFF</p></main>
+<main id="app"><p class="note">Загружаю данные…</p></main>
 <nav aria-label="Основная навигация">
  <div class="nav-brand" id="nav-brand"></div>
  <button data-tab="home"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>Главная</button>
@@ -31,6 +21,7 @@
  <div class="desktop-only nav-signature" aria-hidden="true"></div>
  <div class="desktop-only nav-access" id="nav-access"></div>
 </nav>
+<script src="wallet-connect.js"></script>
 <script>
 
 // Запасной вариант: если telegram-web-app.js не загрузился (telegram.org бывает недоступен), разговариваем с Telegram напрямую
@@ -61,13 +52,15 @@ init(); window.addEventListener("load", () => { init(); setNavAvatar(); if (D &&
 const $ = s => document.querySelector(s), app = $("#app");
 const CHANNEL = "https://t.me/+NwzDXaM2ZrY4YWNi";   // канал: подписка на него даёт пробный период
 const SUPPORT = "KeelSteady_Support";   // Telegram-аккаунт поддержки (без @)
+const PLAN = {days: 30, usdt: 10};      // тариф подписки
 const PAY = {net: "", addr: ""};         // оплата: сеть и адрес USDT (если пусто, оформление через поддержку)
-let D = null, tab = "home", xv = "", pv = "main", lang = "", launchAuth = "", bootNotice = "";
-try { const stored = localStorage.getItem("ks_lang"); if (stored === "en" || stored === "ru") lang = stored; } catch (_) {}
+let D = null, tab = "home", xv = "", pv = "main", lang = "", launchAuth = "";
+try { lang = localStorage.getItem("ks_lang") || ""; } catch (_) {}
 const uid = () => tgUser().id || "";
 const esc = t => String(t).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
 const money = (n, sg) => (n < 0 ? "−" : sg ? "+" : "") + "$" + Math.abs(n).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2});
-const subOk = () => signedOverview()?.access?.ok === true;
+const AP = () => !!(D && D.lc && D.lc.ap);
+const subOk = () => !!(AIS.d && AIS.d.access && AIS.d.access.ok);
 async function decode(s) {
   s = s.replace(/-/g, "+").replace(/_/g, "/"); while (s.length % 4) s += "=";
   const u = Uint8Array.from(atob(s), c => c.charCodeAt(0));
@@ -141,167 +134,47 @@ function inflate(src) {
   return Uint8Array.from(out);
 }
 
-const OWNER_READONLY_BUILD = true;
 const AI_API = "https://70-34-209-15.sslip.io";
 const AI_HASH_INIT = (() => { try { return new URLSearchParams(location.hash.slice(1)).get("tgWebAppData") || ""; } catch (e) { return ""; } })();
 const aiInit = () => { try { const w = window.Telegram && Telegram.WebApp; if (w && w.initData) return w.initData; } catch (e) {} return AI_HASH_INIT; };
 // Пропуск от бота (кнопка «Открыть Keel Steady»: там Telegram подпись не передаёт). Проверяет только сервер.
 const AI_PASS = (() => { try { const v = new URLSearchParams(location.search).get("ak") || ""; return /^\d+\.\d+\.[0-9a-f]{32}$/.test(v) ? v : ""; } catch (e) { return ""; } })();
-const AI_INIT = OWNER_READONLY_BUILD ? aiInit() : (aiInit() || AI_PASS);   // есть хоть что-то для проверки на сервере
+const AI_INIT = aiInit() || AI_PASS;   // есть хоть что-то для проверки на сервере
 const AI_LBL = {grid_orders: ["Ордеров в сетке", 1], grid_overlap: ["Перекрытие сетки, %", .5], grid_offset: ["Отступ до первой докупки, %", .1],
   take_profit: ["Тейк-профит, % от залога", .5], stop_loss: ["Стоп-лосс, % от залога", 1], min_confidence: ["Минимальная уверенность AI, %", .01]};
-const AIS = {st: "idle", d: null, err: "", busy: false, edit: null, at: 0, msg: "", ok: false};
-const dataBuckets = () => ({core:null, accounts:{}, live:{}, asOf:{accounts:{}, live:{}}, errors:{}, auth:"", at:0, pending:false});
-let premium = dataBuckets(), commercialLinkStatus = null, emergencyState = null, navAvatarTemplate = null;
-let ownerRejected = false, ownerRefreshPending = false, ownerRefreshStarted = false, ownerLastRefresh = null;
-let ownerActivation = null;
-function ownerContextValid() {
-  if (!launchAuth || ownerRejected || AI_PASS || aiInit() !== launchAuth) return false;
-  const dates = new URLSearchParams(launchAuth).getAll("auth_date");
-  if (dates.length !== 1 || !/^\d+$/.test(dates[0])) return false;
-  const seconds = Number(dates[0]), now = Math.floor(Date.now()/1000);
-  return Number.isSafeInteger(seconds) && seconds > 0 && seconds <= now + 30 && now - seconds <= 600;
-}
-function rejectOwnerContext() {
-  if (!ownerRejected) { ownerRejected = true; syncOverviewSession(false,true); }
-}
-async function ownerRefresh(force = false) {
-  if (!D || document.hidden) return;
-  if (!ownerContextValid()) { rejectOwnerContext(); render(); return; }
-  if (ownerRefreshPending || (ownerLastRefresh !== null && Date.now() - ownerLastRefresh < 1000)) return;
-  ownerRefreshPending = true; ownerRefreshStarted = true; ownerLastRefresh = Date.now();
-  try {
-    render(); // Re-evaluate freshness immediately on resume, before a response arrives.
-    await aiLoad(true);
-    if (ownerContextValid() && signedOverview()?.owner_readonly === true) await refreshPremium(force);
-  } finally { ownerRefreshPending = false; render(); }
-}
-function registerOwnerActivation() {
-  const w = T();
-  if (w === ownerActivation || typeof w?.onEvent !== "function") return;
-  try {
-    ownerActivation?.offEvent?.("activated", ownerResume);
-    w.onEvent("activated", ownerResume); ownerActivation = w;
-  } catch (_) { /* visibility and pageshow remain active on older clients */ }
-}
-function ownerResume() { registerOwnerActivation(); if (!document.hidden) void ownerRefresh(true); }
-function ownerFreshnessNotice() {
-  if (!ownerRefreshStarted || ownerRefreshPending && !AIS.at && !premium.at && !AIS.err && !Object.keys(premium.errors).length) return "";
-  if (signedOverview()?.owner_readonly === true && coreSnapshot() && !AIS.err && !Object.keys(premium.errors).length) {
-    if (tab !== "home" || ownerMarketQuotes().size === 5) return "";
-    return `<p class="muted" role="status">${lang === "en" ? "Fresh quotes unavailable or incomplete" : "Свежие котировки недоступны или неполны"}</p>`;
-  }
-  return `<p class="muted" role="status">${lang === "en" ? "Fresh data unavailable" : "Свежие данные недоступны"}</p>`;
-}
-function syncOverviewSession(redraw = false, invalidate = false) {
-  const auth = aiInit() || AI_PASS;
-  if (AIS.auth !== auth || invalidate) {
-    Object.assign(AIS, {auth, generation:(AIS.generation || 0)+1, d:null, at:0, ok:false, st:"idle", err:"", edit:null, msg:"",
-      acc:null, accAuth:null, accAt:0, accErr:"", live:null, liveAuth:null, liveAt:0, liveErr:"", liveMsg:"",
-      ops:null, opsErr:"", mk:null, mkFor:null, mkErr:"", q:"", lev:null, levMsg:"", prev:""});
-    premium = dataBuckets();
-    commercialLinkStatus = null;
-    emergencyState = null;
-    if (typeof document !== "undefined" && navAvatarTemplate)
-      document.querySelector("nav [data-tab=me] img.navav")?.replaceWith?.(navAvatarTemplate.cloneNode(true));
-    if (redraw) render();
-  }
-  return auth;
-}
-const currentOverview = () => syncOverviewSession() && freshData(AIS.at) ? AIS.d : null;
+const AIS = {st: "idle", d: null, err: "", busy: false, edit: null, at: 0, msg: "", ok: false};   // ok: сервер подтвердил админа, только тогда виден переключатель
+const currentOverview = () => AIS.auth && AIS.auth === (aiInit() || AI_PASS) ? AIS.d : null;
 async function aiCall(path, body) {
-  if (OWNER_READONLY_BUILD && (body !== undefined || !ownerContextValid() || AI_PASS ||
-      !["/api/ai/overview", "/api/core/status?ex=bybit", "/api/core/status?ex=bingx"].includes(path)))
-    throw new Error("READ-ONLY");
   const h = {}; if (aiInit()) h["X-Telegram-Init-Data"] = aiInit(); if (AI_PASS) h["X-KS-App-Key"] = AI_PASS; if (body) h["Content-Type"] = "application/json";
-  // One bounded request at a time in the owner profile. This is a request deadline, not a polling timer.
-  const controller = OWNER_READONLY_BUILD ? new AbortController() : null;
-  const deadline = controller ? setTimeout(() => controller.abort(), 12000) : null;
-  try {
-    const r = await fetch(AI_API + path, {method: body ? "POST" : "GET", headers: h, body: body ? JSON.stringify(body) : undefined, cache: "no-store", ...(controller ? {signal:controller.signal} : {})});
-    let j = null; try { j = await r.json(); } catch (e) { if (controller?.signal.aborted) throw e; }
-    if (!r.ok) { const er = new Error((j && typeof j.detail === "string" && j.detail) || ("Ошибка сервера " + r.status)); er.code = r.status; throw er; }
-    return j;
-  } finally { if (deadline !== null) clearTimeout(deadline); }
-}
-let u05State = "idle", u05Busy = false, u05Draft = null, u05Timer = null, u05End = 0, u05Fingerprint = null;
-async function ownerProofAction() {
-  if (u05Timer !== null) { clearTimeout(u05Timer); u05Timer = null; }
-  if (!OWNER_READONLY_BUILD || u05Busy || !ownerContextValid()) return;
-  if (["complete", "blocked"].includes(u05State)) return;
-  if (u05State === "idle") u05End = Date.now() + 300000;
-  if (Date.now() >= u05End) { u05State = "blocked"; render(); return; }
-  const context = launchAuth, op = u05State === "idle" ? "begin" : u05State === "ready" ? "sent" : "status";
-  u05Busy = true; render();
-  const controller = new AbortController(), deadline = setTimeout(() => controller.abort(), 6000);
-  try {
-    if (op === "begin") {
-      if (!globalThis.crypto?.subtle) throw new Error("U05");
-      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(context));
-      if (context !== launchAuth || !ownerContextValid()) throw new Error("U05");
-      u05Fingerprint = Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2,"0")).join("");
-      render();
-    }
-    const response = await fetch(AI_API + "/api/ai/u05/" + op, {method:"POST", headers:{"X-Telegram-Init-Data":context},
-      cache:"no-store", credentials:"omit", redirect:"error", signal:controller.signal});
-    const result = await response.json();
-    if (!response.ok || context !== launchAuth || !ownerContextValid() || result.execution_authorized !== false) throw new Error("U05");
-    if (result.state === "ready" && /^[A-Za-z0-9_]{5,32}$/.test(result.bot_username) &&
-        /^\/myid proof [0-9a-f]{64} [0-9a-f]{64}$/.test(result.draft)) {
-      u05Draft = "https://t.me/" + result.bot_username + "?text=" + encodeURIComponent(result.draft);
-      u05State = "ready";
-    } else if (op === "sent" && result.state === "waiting") {
-      if (!u05Draft || !T()?.openTelegramLink) throw new Error("U05");
-      const draft = u05Draft; u05Draft = null; u05State = "waiting";
-      T().openTelegramLink(draft);
-    } else if (["waiting", "complete"].includes(result.state)) u05State = result.state;
-    else throw new Error("U05");
-  } catch (_) { u05State = "blocked"; u05Draft = null; u05Fingerprint = null; }
-  finally {
-    clearTimeout(deadline); u05Busy = false; render();
-    if (u05State === "waiting" && ownerContextValid() && Date.now() < u05End)
-      u05Timer = setTimeout(() => { u05Timer = null; if (!document.hidden) void ownerProofAction(); }, 3000);
-  }
-}
-function ownerProofControl() {
-  if (!ownerContextValid() || ["complete", "blocked"].includes(u05State)) return "";
-  const labels = {idle:["Подтвердить владельца","Verify owner"], waiting:["Проверить готовность","Check readiness"],
-    ready:["Открыть личный чат и отправить","Open private chat and send"]};
-  const label = labels[u05State]?.[lang === "en" ? 1 : 0];
-  const fingerprint = /^[0-9a-f]{64}$/.test(u05Fingerprint || "") ? `<p role="status" class="muted">${lang === "en" ? "Compare every group on your Mac to confirm your session" : "Сравните все группы на Mac, чтобы подтвердить свою сессию"}</p><p style="font-family:monospace;overflow-wrap:anywhere">${u05Fingerprint.match(/.{8}/g).join(" ")}</p>` : "";
-  return fingerprint + (label ? `<button type="button" onclick="ownerProofAction()" ${u05Busy ? "disabled" : ""}>${label}</button>` : "");
+  const r = await fetch(AI_API + path, {method: body ? "POST" : "GET", headers: h, body: body ? JSON.stringify(body) : undefined, cache: "no-store"});
+  let j = null; try { j = await r.json(); } catch (e) {}
+  if (!r.ok) { const er = new Error((j && typeof j.detail === "string" && j.detail) || ("Ошибка сервера " + r.status)); er.code = r.status; throw er; }
+  return j;
 }
 const aiOp = () => "w" + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);   // номер команды: сервер не выполнит её дважды
 const aiExName = x => x === "bingx" ? "BingX" : "Bybit";
 const aiNet = e => /fetch|network|load failed/i.test(e.message || "") ? "Сервер AI недоступен. Проверьте интернет и нажмите «Обновить»." : e.message;
 async function aiLoad(quiet) {
-  const auth = syncOverviewSession(true), generation = AIS.generation;
-  if (!auth || AIS.busy || AIS.posting || (OWNER_READONLY_BUILD && !ownerContextValid())) return;
-  AIS.busy = true;
-  if (!quiet) { AIS.st = AIS.d ? "ok" : "load"; if (["home", "port", "ctl", "ex", "me"].includes(tab)) render(); }
+  if (AIS.busy || AIS.posting) return; AIS.busy = true;
+  const auth = aiInit() || AI_PASS;
+  if (AIS.auth !== auth) {
+    Object.assign(AIS, {auth, d:null, at:0, ok:false, edit:null, acc:null, accAt:0, live:null, liveAt:0, ops:null});
+  }
+  if (!quiet) { AIS.st = AIS.d ? "ok" : "load"; if (["home", "port", "ctl", "me"].includes(tab)) render(); }
   try {
     const data = await aiCall("/api/ai/overview");
-    if (syncOverviewSession(true) !== auth || AIS.generation !== generation || (OWNER_READONLY_BUILD && !ownerContextValid())) return;
-    if (!data?.settings || !["bybit","bingx"].includes(data.settings.exchange) ||
-        (OWNER_READONLY_BUILD && (data.owner_readonly !== true || data.execution_authorized !== false))) {
+    if ((aiInit() || AI_PASS) !== auth) return;
+    if (!data?.settings || !["bybit","bingx"].includes(data.settings.exchange)) {
       AIS.d = null; throw new Error("Неполный ответ настроек");
     }
-    if (AIS.d && (AIS.d.admin_authorized === true) !== (data.admin_authorized === true)) syncOverviewSession(false,true);
     AIS.d = data; AIS.st = "ok"; AIS.err = ""; AIS.at = Date.now(); AIS.ok = true;
   }
   catch (e) {
-    if (syncOverviewSession(true) !== auth || AIS.generation !== generation || (OWNER_READONLY_BUILD && !ownerContextValid())) return;
-    if ([401,403].includes(e.code)) {
-      if (OWNER_READONLY_BUILD) rejectOwnerContext();
-      else syncOverviewSession(false,true);
-      AIS.err = "Недостаточно данных"; AIS.st = "err";
-    } else {
-      AIS.err = aiNet(e); AIS.st = AIS.d && !e.code ? "ok" : "err";
-      if (e.code || OWNER_READONLY_BUILD) { AIS.d = null; AIS.at = 0; AIS.ok = false; if (OWNER_READONLY_BUILD) premium = dataBuckets(); }
-    }
+    if ((aiInit() || AI_PASS) !== auth) return;
+    AIS.err = aiNet(e); AIS.st = AIS.d && !e.code ? "ok" : "err"; if (e.code) AIS.d = null;
   }
   finally { AIS.busy = false; }
-  if (["home", "port", "ctl", "ex", "me"].includes(tab)) render();
+  if (["home", "port", "ctl", "me"].includes(tab)) render();
 }
 // Команда AI (переключатель, направление, настройки). Нажатие не теряется: если в эту секунду идёт
 // фоновое обновление, ждём его конца (до 5 с). Сразу показываем «Отправляю…», потом результат или ошибку.
@@ -319,14 +192,8 @@ async function aiPost(path, body, okMsg) {
   await aiLoad(true);
 }
 const aiTyping = () => { const a = document.activeElement; return !!(a && ["aiq", "aibud", "ailevn", "ailevr"].includes(a.id)); };
-setInterval(() => { if (OWNER_READONLY_BUILD) { registerOwnerActivation(); void ownerRefresh(); return; } syncOverviewSession(true); if (D && AIS.d && !document.hidden && !AIS.edit && !aiTyping()) render(); if (["home", "port", "ctl", "me"].includes(tab) && AIS.ok && !document.hidden && !AIS.edit && !aiTyping()) { aiLoad(true); aiAccount(); aiLiveLoad(); } }, 15000);
-if (OWNER_READONLY_BUILD) {
-  document.addEventListener("visibilitychange", ownerResume);
-  window.addEventListener("pageshow", ownerResume);
-  window.addEventListener("load", ownerResume);
-  registerOwnerActivation();
-}
-if (AI_INIT && !OWNER_READONLY_BUILD) setTimeout(() => aiLoad(true), 1500);   // тихая проверка: нет подписки или подписи — раздел AI не показывается
+setInterval(() => { if (["home", "port", "ctl", "me"].includes(tab) && AIS.ok && !document.hidden && !AIS.edit && !aiTyping()) { aiLoad(true); aiAccount(); aiLiveLoad(); } }, 15000);
+if (AI_INIT) setTimeout(() => aiLoad(true), 1500);   // тихая проверка: нет подписки или подписи — раздел AI не показывается
 // Отправка действия боту. Запуск кнопкой клавиатуры (нет initData) — sendData, как раньше.
 // Запуск синей кнопкой меню — через сервер: он проверяет подпись Telegram и передаёт то же действие в бота.
 function newActionRequestId() {
@@ -338,7 +205,6 @@ function newActionRequestId() {
   }
 }
 async function sendBot(m, quiet) {
-  if (OWNER_READONLY_BUILD) return;
   let payload = m;
   if (typeof m === "string") {
     try { const parsed = JSON.parse(m); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) payload = parsed; } catch (e) {}
@@ -371,7 +237,6 @@ function aiConfirm(text) {
   });
 }
 async function sendEmergencyStop(scope, bot, alreadyConfirmed = false) {
-  if (OWNER_READONLY_BUILD) return;
   if (emergencyState?.inFlight) return false;
   const target = scope === "spot" ? "Спот · собственный счёт" : `Фьючерсы · бот №${bot}`;
   if (!alreadyConfirmed && !(await aiConfirm(`Аварийно остановить: ${target}? Бот обработает только этот контур.`))) return false;
@@ -418,57 +283,34 @@ async function sendEmergencyStop(scope, bot, alreadyConfirmed = false) {
 const aiCoinName = sym => String(sym || "").split("/")[0];
 const aiEx = () => currentOverview()?.settings?.exchange || XC();
 async function aiMarkets() {
-  const auth=syncOverviewSession(), generation=AIS.generation, ex=aiEx();
-  if (!signedOverview() || (AIS.mk && AIS.mkFor === ex) || AIS.mkBusy) return;
-  AIS.mkBusy=true;
-  try {
-    const list=(await aiCall("/api/ai/markets?ex="+ex))?.items;
-    if (syncOverviewSession()!==auth || AIS.generation!==generation || ex!==aiEx()) return;
-    AIS.mk=Array.isArray(list) ? list : null; AIS.mkFor=ex; AIS.mkErr="";
-  } catch (e) {
-    if (syncOverviewSession()!==auth || AIS.generation!==generation) return;
-    if ([401,403].includes(e.code)) syncOverviewSession(true,true);
-    AIS.mk=null; AIS.mkErr="Недостаточно данных";
-  } finally { AIS.mkBusy=false; }
+  const ex = aiEx();
+  if ((AIS.mk && AIS.mkFor === ex) || AIS.mkBusy) return; AIS.mkBusy = true;
+  try { const it = (await aiCall("/api/ai/markets?ex=" + ex)).items || []; if (ex === aiEx()) { AIS.mk = it; AIS.mkFor = ex; AIS.mkErr = ""; } } catch (e) { AIS.mkErr = aiNet(e); }
+  AIS.mkBusy = false;
+  if (ex !== aiEx()) { AIS.mk = null; return aiMarkets(); }   // пока шёл запрос, биржу переключили: список другой биржи не показываем
   aiShowResults();
 }
 // Счёт биржи пользователя (через бота, только чтение): не чаще раза в минуту
 async function aiAccount(force) {
-  const auth = syncOverviewSession(), generation = AIS.generation;
-  if (!signedOverview() || AIS.accBusy || (!force && AIS.accAt && Date.now() - AIS.accAt < 60000)) return;
+  if (AIS.accBusy || (!force && AIS.accAt && Date.now() - AIS.accAt < 60000)) return;
   AIS.accBusy = true;
   const ex = aiEx();
-  try {
-    const a = await aiCall("/api/ai/account?ex=" + ex);
-    if (syncOverviewSession() !== auth || AIS.generation !== generation || ex !== aiEx()) return;
-    AIS.acc = a?.simulation === true || a?.exchange !== ex ? null : a;
-    AIS.accAuth = auth; AIS.accAt = Date.now(); AIS.accErr = AIS.acc ? "" : "Недостаточно данных";
-  } catch (e) {
-    if (syncOverviewSession() !== auth || AIS.generation !== generation) return;
-    if ([401,403].includes(e.code)) syncOverviewSession(false,true);
-    AIS.acc = null; AIS.accErr = "Недостаточно данных";
-  } finally { AIS.accBusy = false; }
-  render();
+  const auth = aiInit();
+  try { const a = await aiCall("/api/ai/account?ex=" + ex); if (ex === aiEx() && aiInit() === auth) { AIS.acc = a?.simulation === true ? null : a; AIS.accAuth = auth; AIS.accErr = a?.simulation === true ? "Недостаточно данных" : ""; } } catch (e) { if (aiInit() === auth) { AIS.acc = null; AIS.accErr = aiNet(e); } }
+  AIS.accBusy = false; AIS.accAt = Date.now();
+  if (ex !== aiEx()) { AIS.acc = null; return aiAccount(true); }
+  if (["home", "port", "ctl", "me"].includes(tab)) render();
 }
 // ----- Реальная торговля AI: состояние с бота (подтверждение, запуск сервером, позиции AI, история) -----
 async function aiLiveLoad(force) {
-  const auth = syncOverviewSession(), generation = AIS.generation;
-  if (!signedOverview() || AIS.liveBusy || (!force && AIS.liveAt && Date.now() - AIS.liveAt < 30000)) return;
-  const ex = aiEx(); AIS.liveBusy = true;
-  try {
-    const r = await aiCall("/api/ai/live?ex=" + ex);
-    if (syncOverviewSession() !== auth || AIS.generation !== generation || ex !== aiEx()) return;
-    AIS.live = r?.simulation === true || r?.exchange !== ex ? null : r;
-    AIS.liveAuth = auth; AIS.liveAt = Date.now(); AIS.liveErr = AIS.live ? "" : "Недостаточно данных";
-  } catch (e) {
-    if (syncOverviewSession() !== auth || AIS.generation !== generation) return;
-    if ([401,403].includes(e.code)) syncOverviewSession(false,true);
-    AIS.live = null; AIS.liveErr = "Недостаточно данных";
-  } finally { AIS.liveBusy = false; }
-  render();
+  if (AIS.liveBusy || (!force && AIS.liveAt && Date.now() - AIS.liveAt < 30000)) return;
+  const ex = aiEx(), auth = aiInit(); AIS.liveBusy = true;
+  try { const r = await aiCall("/api/ai/live?ex=" + ex); if (ex === aiEx() && aiInit() === auth) { AIS.live = r?.simulation === true ? null : r; AIS.liveAuth = auth; AIS.liveErr = r?.simulation === true ? "Недостаточно данных" : ""; } } catch (e) { if (aiInit() === auth) { AIS.live = null; AIS.liveErr = aiNet(e); } }
+  AIS.liveBusy = false; AIS.liveAt = Date.now();
+  if (ex !== aiEx()) { AIS.live = null; return aiLiveLoad(true); }
+  if (["home", "port", "ctl", "me"].includes(tab)) render();
 }
-const aiLiveOk = () => { const l = AIS.live; return !!(signedOverview() && AIS.liveAuth === aiInit() && freshData(AIS.liveAt)
-  && l && l.ok === true && l.exchange === aiEx() && freshData(l.as_of_ms)); };
+const aiLiveOk = () => { const l = AIS.live; return !!(aiInit() && AIS.liveAuth === aiInit() && l && l.ok === true && l.exchange === aiEx()); };
 function aiLiveCard() {
   const l = AIS.live, ex = aiExName(aiEx());
   const ok = aiLiveOk(), value = v => ok && typeof v === "number" && Number.isFinite(v) ? aiPnl(v) : "—";
@@ -481,7 +323,7 @@ function aiLiveCard() {
 }
 function aiHistCard() {
   const l = AIS.live;
-  if (!aiLiveOk() || !Array.isArray(l.history)) {
+  if (!aiLiveOk()) {
     if (aiInit() && !AIS.liveBusy && !AIS.liveErr && !l) setTimeout(() => aiLiveLoad(true), 0);
     return `<div class="card"><h2>История сделок AI</h2><p class="muted">${esc(AIS.liveErr || "История пока недоступна.")}</p></div>`;
   }
@@ -490,22 +332,20 @@ function aiHistCard() {
       `<div class="kv"><span>${esc(e.decision_id)}</span><b>${esc(e.status)}</b></div>`).join("");
     return '<div class="card"><h2>Журнал Fake Exchange</h2>' + events + '</div>';
   }
-  const h = l.history;
+  const h = l.history || [];
   const kind = {op: "вход", add: "докупка", cl: "закрытие", pt: "частичное закрытие"};
-  return `<div class="card"><h2>История сделок AI · ${aiExName(aiEx())}</h2>${h.length ? h.slice().reverse().slice(0, 15).map(r => `<div class="kv" style="gap:10px"><span>${esc(r[0] || "")} · <b>${esc(r[1] || "")}</b> ${aiSide(r[7])} ×${r[6]} · ${esc(kind[r[2]] || r[2] || "")}</span>${!finite(r[5]) ? `<b>${finite(r[3]) ? aiNum(r[3], 2) : "—"} USDT</b>` : aiPnl(r[5])}</div>`).join("") : '<p class="muted">Сделок AI на этой бирже пока нет.</p>'}</div>`;
+  return `<div class="card"><h2>История сделок AI · ${aiExName(aiEx())}</h2>${h.length ? h.slice().reverse().slice(0, 15).map(r => `<div class="kv" style="gap:10px"><span>${esc(r[0] || "")} · <b>${esc(r[1] || "")}</b> ${aiSide(r[7])} ×${r[6]} · ${esc(kind[r[2]] || r[2] || "")}</span>${r[5] == null ? `<b>${aiNum(r[3] || 0, 2)} USDT</b>` : aiPnl(r[5])}</div>`).join("") : '<p class="muted">Сделок AI на этой бирже пока нет.</p>'}</div>`;
 }
 const AI_LEV_MAX = 50;   // плечо AI: целое от ×1 до ×50 (и не выше, чем разрешает биржа для монеты)
 function aiAccountCard(d) {
   if (aiInit() && !AIS.acc && !AIS.accBusy && !AIS.accErr) setTimeout(() => aiAccount(true), 0);
   const ex = aiEx(), title = "Счёт " + aiExName(ex);
-  const candidate = signedOverview() && AIS.accAuth === aiInit() && AIS.acc?.exchange === ex && freshData(AIS.accAt) ? AIS.acc : null;
-  const a = verifiedAccount(candidate) || (freshData(candidate?.as_of_ms) &&
-    (candidate?.connection_status === "stored" || candidate?.connected === false && candidate.connection_verified === true)) ? candidate : null;
+  const a = aiInit() && AIS.accAuth === aiInit() && AIS.acc?.exchange === ex ? AIS.acc : null;
   if (!a) return `<div class="card"><h2>${title}</h2><p class="muted">${esc(AIS.accErr || (aiInit() ? "Читаю данные " + aiExName(ex) + "…" : "Откройте приложение в Telegram для просмотра позиций."))}</p></div>`;
   if (verifiedAccount(a)) return `<div class="card"><h2>${title}</h2>
     ${kvText("Капитал · USDT",moneyText(a.usdt_total))}${kvText("Свободный баланс",moneyText(a.usdt_free))}
     ${kvText("Маржа",moneyText(a.used_margin))}</div>`;
-  if (a.connection_verified === false || a.connection_status === "stored") return `<div class="card"><h2>${title}</h2><p class="muted">${a.connection_status === "stored" ? "Подключение сохранено. Баланс и позиции пока не подтверждены." : "Подключение не сохранено."}</p></div>`;
+  if (a.connection_verified === false) return `<div class="card"><h2>${title}</h2><p class="muted">${a.connection_status === "stored" ? "Подключение сохранено. Баланс и позиции пока не подтверждены." : "Подключение не сохранено."}</p></div>`;
   const others = (a.exchanges || []).filter(x => x !== ex).map(aiExName).join(", ");
   if (!a.connected) return `<div class="card"><h2>${title}</h2><p class="muted">${aiExName(ex)} не подключена. У каждой биржи свой ключ без права вывода. Подключение доступно во вкладке «Биржа».${others ? " Уже подключена: " + esc(others) + "." : ""}</p></div>`;
   const pos = (a.positions || []).map(x => `<div class="sum"><div class="kv" style="margin-top:0"><span><b>${esc(String(x.symbol).split("/")[0])}</b> · ${aiSide(x.side)} ${finite(x.lev) ? "×" + aiNum(x.lev,0) : "—"}</span>${x.upnl == null ? "—" : aiPnl(x.upnl)}</div>
@@ -534,63 +374,9 @@ function aiAccountCard(d) {
 }
 const AI_OPK = {live_on: "Реальная торговля подтверждена", live_off: "Реальная торговля отключена", leverage: "Плечо", smart_auto_on: "Smart Auto включён", smart_auto_off: "Smart Auto выключен", settings: "Настройки", close_real: "Закрытие на бирже"};
 const AI_OPS = {done: "выполнено", failed: "ошибка", pending: "выполняется", unknown: "результат неизвестен — проверьте позицию", partial: "закрыто не полностью"};
-// Operation journal is private readback, not a source of trade authority.
-let opsContext = null, opsEpoch = 0, opsPending = false, opsStamp = 0;
-function opsScope() {
-  const auth = aiInit(), overview = signedOverview(), exchange = overview?.settings?.exchange;
-  if (!auth || launchAuth !== auth || !overview || !["bybit","bingx"].includes(exchange) ||
-      !["port","ctl"].includes(tab)) return null;
-  return {auth, exchange, tab};
-}
-function opsClear() {
-  opsEpoch++; opsPending = false; opsStamp = 0;
-  AIS.ops = null; AIS.opsErr = "";
-}
-function opsSync() {
-  const next = opsScope();
-  if (!next || !opsContext || next.auth !== opsContext.auth || next.exchange !== opsContext.exchange ||
-      next.tab !== opsContext.tab) {
-    opsClear(); opsContext = next;
-  } else if (opsStamp && !freshData(opsStamp)) {
-    opsClear();
-  }
-  return opsContext;
-}
 async function aiOps() {
-  const scope = opsSync();
-  if (!scope) return;
-  if (opsPending) return;
-  opsClear(); const epoch = opsEpoch;
-  opsPending = true;
+  try { AIS.ops = (await aiCall("/api/ai/ops")).items || []; } catch (e) { AIS.ops = null; AIS.opsErr = aiNet(e); }
   render();
-  try {
-    const data = await aiCall("/api/ai/ops");
-    if (opsSync() !== scope || opsEpoch !== epoch) return;
-    if (!Array.isArray(data?.items)) throw new Error("invalid operation readback");
-    // Parse only the already supported display fields; reject unrecognised values.
-    if (!data.items.every(o => o && ["bybit","bingx"].includes(o.ex) &&
-        ["done","failed","pending","unknown","partial"].includes(o.status) &&
-        Object.prototype.hasOwnProperty.call(AI_OPK,o.kind) &&
-        Number.isSafeInteger(o.t) && o.t >= 0 && o.t <= Math.floor(Date.now()/1000))) {
-      throw new Error("invalid operation readback");
-    }
-    AIS.ops = data.items.slice(0,12); opsStamp = Date.now();
-  } catch (e) {
-    if (opsSync() !== scope || opsEpoch !== epoch) return;
-    AIS.ops = null;
-    AIS.opsErr = "Журнал операций недоступен.";
-    opsStamp = Date.now();
-    // Revoked/denied sessions must not retain old journal results.
-    if (e?.code === 401 || e?.code === 403) { opsClear(); opsContext = null; render(); return; }
-  } finally {
-    if (opsEpoch === epoch && opsContext === scope) opsPending = false;
-  }
-  if (opsSync() === scope && opsEpoch === epoch) render();
-}
-function opsToggle() {
-  if (!opsSync()) return;
-  if (opsPending || AIS.ops) { opsClear(); render(); }
-  else aiOps();
 }
 function aiOpWhat(o) {
   const a = o.args || {}, out = [];
@@ -608,10 +394,9 @@ function aiOpWhat(o) {
   return (AI_OPK[o.kind] || o.kind) + (a.symbol ? " " + aiCoinName(a.symbol) : "") + (a.all ? " (все)" : "");
 }
 function aiOpsHtml() {
-  if (!opsSync()) return "";
   if (!AIS.ops) return AIS.opsErr ? `<p class="muted">${esc(AIS.opsErr)}</p>` : "";
   if (!AIS.ops.length) return '<p class="muted">Операций пока нет.</p>';
-  return AIS.ops.slice(0, 12).map(o => `<div class="kv"><span>${new Date(o.t * 1000).toLocaleString(LOC(), {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})} · ${aiExName(o.ex)} · ${esc(aiOpWhat(o))}</span><b class="${o.status === "done" ? "" : "dn"}">${esc(AI_OPS[o.status] || o.status)}</b></div>`).join("");
+  return AIS.ops.slice(0, 12).map(o => `<div class="kv"><span>${new Date(o.t * 1000).toLocaleString("ru-RU", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})} · ${aiExName(o.ex)} · ${esc(aiOpWhat(o))}</span><b class="${o.status === "done" ? "" : "dn"}">${esc(AI_OPS[o.status] || o.status)}</b></div>`).join("");
 }
 function aiResultsHtml() {
   if (!AIS.mk || AIS.mkFor !== aiEx()) return `<p class="muted">${esc(AIS.mkErr || "Загружаю список монет " + aiExName(aiEx()) + "…")}</p>`;
@@ -638,8 +423,8 @@ function aiCoinCard(d) {
       <button class="on" disabled aria-pressed="true">Одна монета</button><button disabled aria-pressed="false" aria-describedby="all-instruments-note">Все инструменты</button></div>
     <p id="all-instruments-note" class="muted">Допуск ко всем инструментам не подтверждён.</p>
     <div class="kv"><span>Монета AI</span><b>${esc(c.base || aiCoinName(s.symbol))}${c.name ? " · " + esc(c.name) : ""}</b></div>
-    ${c.confirmed === true && freshData(c.ts_ms) && finite(c.price) ? `<div class="kv"><span>Цена</span><b>${aiPx(c.price)}</b></div>` : ""}
-    <div class="kv"><span>Лимит маржи</span><b>${finite(s.budget) ? aiNum(s.budget, 2) + " USDT" : "—"}</b></div>
+    ${c.price ? `<div class="kv"><span>Цена</span><b>${aiPx(c.price)}</b></div>` : ""}
+    <div class="kv"><span>Лимит маржи</span><b>${aiNum(s.budget, 2)} USDT</b></div>
     <div class="kv"><span>Плечо</span><b>×${d.effective_leverage || s.leverage}${c.max_lev ? ` <span class="muted">(биржа до ×${aiNum(c.max_lev, 0)})</span>` : ""}</b></div>
     ${minB != null ? `<div class="kv"><span>Минимальный ордер ${esc(exs === "bingx" ? "BingX" : "Bybit")}</span><b>${d.min_order ? `${d.min_order.qty} ${esc(c.base || "")} ≈ ${aiNum(d.min_order.usdt, 2)} USDT` : "—"}</b></div>
       <div class="kv"><span>Минимум залога для входа (×${d.effective_leverage || s.leverage})</span><b class="${low ? "dn" : ""}">${aiNum(minB, 2)} USDT</b></div>
@@ -751,7 +536,7 @@ const aiNum = (n, d) => (+n).toLocaleString("en-US", {minimumFractionDigits: d, 
 const aiPx = n => { const a = Math.abs(+n); return aiNum(n, a >= 1000 ? 1 : a >= 10 ? 2 : 4); };
 const aiPnl = n => `<b style="white-space:nowrap" class="${n > 0 ? "up" : n < 0 ? "dn" : ""}">${money(n, true)}</b>`;
 const aiSide = s => s === "long" ? '<span class="up">LONG</span>' : s === "short" ? '<span class="dn">SHORT</span>' : '<span class="muted">нет сигнала</span>';
-const aiWhen = t => { try { return new Date(t * 1000).toLocaleString(LOC(), {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"}); } catch (e) { return ""; } };
+const aiWhen = t => { try { return new Date(t * 1000).toLocaleString("ru-RU", {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"}); } catch (e) { return ""; } };
 const aiSym = s => esc(String(s).split("/")[0]);
 const SYMBOLS_UI = {
   menu: '<path d="M4 6h16M4 12h16M4 18h11"/>',
@@ -784,50 +569,43 @@ const emptyBox = (message, name = "chart") => `<div class="chart-empty"><div>${i
 const finite = v => typeof v === "number" && Number.isFinite(v);
 const usdt = (v, signed = false) => finite(v) ? `${signed && v > 0 ? "+" : ""}${aiNum(v, 2)} <small>USDT</small>` : "—";
 const optionalNumber = v => finite(v) ? aiNum(v, 2) : "—";
-let panel = "", selectedAgent = "core", windowRange = "7D";
+const dataBuckets = () => ({ core: null, accounts: {}, live: {}, asOf:{accounts:{}, live:{}},
+  errors: {}, auth: "", at: 0, pending: false });
+let premium = dataBuckets(), panel = "", selectedAgent = "core", windowRange = "7D", emergencyState = null;
 const venues = ["bybit", "bingx"];
 
 function presentAccount(ex) {
-  if (!signedOverview() || premium.auth !== aiInit()) return null;
+  if (!aiInit() || premium.auth !== aiInit()) return null;
   const a = premium.accounts[ex];
-  return a && a.exchange === ex && a.ok === true && !a.error && a.simulation !== true && freshData(premium.asOf.accounts[ex]) && freshData(a.as_of_ms) ? a : null;
+  return a && a.exchange === ex && a.ok === true && !a.error && a.simulation !== true && freshData(premium.asOf.accounts[ex]) ? a : null;
 }
 const freshData = (stamp, maxAge = 90000) => finite(stamp) && stamp > 0 && Date.now() >= stamp && Date.now() - stamp <= maxAge;
-const signedOverview = () => syncOverviewSession() && aiInit() && AIS.auth === aiInit() && freshData(AIS.at) ? currentOverview() : null;
+const signedOverview = () => aiInit() && AIS.auth === aiInit() && freshData(AIS.at) ? currentOverview() : null;
 const mayAdmin = () => signedOverview()?.admin_authorized === true;
 async function refreshPremium(force = false) {
-  const auth = syncOverviewSession(), generation = AIS.generation;
-  if (!aiInit() || !signedOverview() || (OWNER_READONLY_BUILD && !ownerContextValid())) return;
+  const auth = aiInit();
+  if (!auth) { if (premium.auth) premium = dataBuckets(); return; }
   if (premium.auth !== auth) premium = {...dataBuckets(), auth};
-  const bucket = premium, ex = aiEx(), archiveScope = futuresArchiveScope();
+  const bucket = premium, ex = aiEx();
   if (bucket.pending || (!force && bucket.at && (!bucket.core || bucket.core.exchange === ex) && Date.now() - bucket.at < 60_000)) return;
   bucket.pending = true;
-  const tasks = [{key:"core", endpoint:"/api/core/status?ex=" + ex}, ...(OWNER_READONLY_BUILD ? [] : venues.flatMap(v => [
+  const tasks = [{key:"core", endpoint:"/api/core/status?ex=" + ex}, ...venues.flatMap(v => [
     {key:"accounts", exchange:v, endpoint:"/api/ai/account?ex=" + v},
     {key:"live", exchange:v, endpoint:"/api/ai/live?ex=" + v}
-  ]))];
+  ])];
   await Promise.all(tasks.map(async ({key, exchange, endpoint}) => {
     try {
       const value = await aiCall(endpoint);
-      if (syncOverviewSession() !== auth || AIS.generation !== generation || premium !== bucket || (OWNER_READONLY_BUILD && !ownerContextValid())) return;
-      if (!value || (value.exchange !== undefined && value.exchange !== (exchange || ex)) ||
-          (OWNER_READONLY_BUILD && (value.owner_readonly !== true || value.execution_authorized !== false))) throw new Error("Ответ другого торгового контура");
+      if (premium !== bucket || aiInit() !== auth) return;
+      if (!value || (value.exchange !== undefined && value.exchange !== (exchange || ex))) throw new Error("Ответ другого торгового контура");
       if (exchange) {
         bucket[key][exchange] = {...value, exchange};
         bucket.asOf[key][exchange] = Date.now();
       }
-      else {
-        bucket.core = {...value, exchange:ex};
-        bucket.futuresScope = futuresArchiveScope() === archiveScope ? archiveScope : null;
-      }
+      else bucket.core = {...value, exchange:ex};
       delete bucket.errors[endpoint];
     } catch (e) {
-      if (syncOverviewSession() !== auth || AIS.generation !== generation || premium !== bucket || (OWNER_READONLY_BUILD && !ownerContextValid())) return;
-      if ([401,403].includes(e.code)) {
-        if (OWNER_READONLY_BUILD) { rejectOwnerContext(); render(); }
-        else syncOverviewSession(true,true);
-        return;
-      }
+      if (premium !== bucket || aiInit() !== auth) return;
       if (exchange) delete bucket[key][exchange];
       else bucket.core = null;
       bucket.errors[endpoint] = aiNet(e);
@@ -835,7 +613,7 @@ async function refreshPremium(force = false) {
   }));
   bucket.pending = false;
   bucket.at = Date.now();
-  if (premium === bucket && syncOverviewSession() === auth && AIS.generation === generation && !document.activeElement?.matches?.("input")) render();
+  if (premium === bucket && aiInit() === auth && !document.activeElement?.matches?.("input")) render();
 }
 function sumMetric(get) {
   const accounts = completeAccountScope();
@@ -850,7 +628,7 @@ function verifiedAccount(account) {
 }
 function completeAccountScope() {
   const all = venues.map(presentAccount);
-  if (all.some(a => !(a?.connected === false && a.connection_verified === true && freshData(a.as_of_ms)) && !verifiedAccount(a))) return [];
+  if (all.some(a => a?.connected !== false && !verifiedAccount(a))) return [];
   const accounts = all.filter(verifiedAccount);
   const at = accounts.map(a => a.as_of_ms);
   if (new Set(accounts.map(a => a.account_network)).size > 1 || Math.max(...at) - Math.min(...at) > 10000) return [];
@@ -883,7 +661,7 @@ const RANGES = { "1D": 1, "7D": 7, "30D": 30, "ALL": null };
 function chartData(raw, range, candle = false) {
   if (raw?.confirmed !== true || !Array.isArray(raw.points)) return [];
   const width = candle ? 5 : 2;
-  const clean = raw.points.filter(row => Array.isArray(row) && row.length === width && row.every(finite) && row[0] > 0 && row[0] <= Date.now()
+  const clean = raw.points.filter(row => Array.isArray(row) && row.length === width && row.every(finite) && row[0] > 0 && row[0] <= 8.64e15
     && (candle ? row[3] > 0 && row[3] <= Math.min(row[1],row[4]) && row[2] >= Math.max(row[1],row[4]) : row[0] <= Date.now()));
   const unique = [...new Map(clean.map(row => [row[0],row])).values()].sort((a,b) => a[0]-b[0]);
   const days = RANGES[range];
@@ -904,7 +682,7 @@ function dataChart(points, candle = false) {
   }).join("");
   const times = [0,.5,1].map((f,i) => {
     const stamp = first+f*timeSpan;
-    const label = new Intl.DateTimeFormat(LOC(),{day:"numeric",month:"short",timeZone:"UTC"}).format(stamp);
+    const label = new Intl.DateTimeFormat("ru-RU",{day:"numeric",month:"short",timeZone:"UTC"}).format(stamp);
     return `<text x="${x(stamp)}" y="193" text-anchor="${["start","middle","end"][i]}" class="chart-label">${label}</text>`;
   }).join("");
   const line = points.map(v => `${x(v[0])} ${y(v[1])}`).join(" L");
@@ -954,7 +732,7 @@ const STATUS_UI = {
   NOT_CONNECTED:["Не подключён",""], RESTRICTED:["Ограничено","warn-tone"], UNKNOWN:["Нет подтверждения",""],
   HALTED:["HALTED","warn-tone"]
 };
-const coreSnapshot = () => signedOverview() && premium.auth === aiInit() && premium.core?.exchange === aiEx() &&
+const coreSnapshot = () => aiInit() && premium.auth === aiInit() && premium.core?.exchange === aiEx() &&
   freshData(premium.core.generated_at * 1000) ? premium.core : null;
 const multiSnapshot = (snapshot = coreSnapshot()) => {
   const view = snapshot?.multi_strategy;
@@ -962,7 +740,7 @@ const multiSnapshot = (snapshot = coreSnapshot()) => {
 };
 const unavailable = "Недостаточно данных";
 const kvText = (label,value) => `<div class="kv"><span>${esc(label)}</span><b>${esc(value ?? unavailable)}</b></div>`;
-const displayTime = (stamp,age) => finite(stamp) && freshData(stamp * 1000,age) ? new Date(stamp * 1000).toLocaleString(LOC()) : null;
+const displayTime = (stamp,age) => finite(stamp) && freshData(stamp * 1000,age) ? new Date(stamp * 1000).toLocaleString("ru-RU") : null;
 function agentInfo(id, snapshot = coreSnapshot()) {
   const item = AGENTS.find(v => v[0] === id);
   if (!item) {
@@ -991,21 +769,9 @@ function agentReadback(id,snapshot = coreSnapshot()) {
     verification:{OFFLINE:"Проверено офлайн", PARTIAL:"Проверено частично"}[value?.verification] || unavailable,
     admission:value?.admission === "BLOCKED" ? "Заблокирован" : "Не подтверждён"};
 }
-function sourceDetail(value) {
-  const text = String(value ?? unavailable);
-  if (!OWNER_READONLY_BUILD || lang !== "en") return esc(text);
-  const translated = trText(text);
-  if (!CYR.test(translated)) return esc(translated);
-  // Preserve the exact source-language text as an attributed quotation, not an invented translation.
-  const original = esc(text).replace(/[А-Яа-яЁё]/g, c => `&#${c.codePointAt(0)};`);
-  return `Original source (translation unavailable): <span lang="ru">${original}</span>`;
-}
-function sourceKV(label, value) {
-  return `<div class="kv"><span>${esc(label)}</span><b>${sourceDetail(value)}</b></div>`;
-}
 function agentDetails(item) {
-  return kvText("Текущая функция",item.role) + (OWNER_READONLY_BUILD ? sourceKV("Последнее решение",item.decision) : kvText("Последнее решение",item.decision))
-    + (OWNER_READONLY_BUILD ? sourceKV("Причина",item.reason) : kvText("Причина",item.reason)) + kvText("Обновлено",item.time) + kvText("Качество данных",item.quality)
+  return kvText("Текущая функция",item.role) + kvText("Последнее решение",item.decision)
+    + kvText("Причина",item.reason) + kvText("Обновлено",item.time) + kvText("Качество данных",item.quality)
     + kvText("Проверка",item.verification) + kvText("Допуск",item.admission);
 }
 function agentDirectory() {
@@ -1046,16 +812,15 @@ function coreCard() {
       </svg>
       ${AGENTS.map(([id,label,x,y,desc,image]) => `<button class="agent" data-agent="${id}" data-tone="${STATUS_UI[agentInfo(id,snapshot).state][1]}" data-transferring="${moving && transferring.has(id)}" aria-pressed="${selectedAgent === id}" style="--x:${x}%;--y:${y}%">${agentGlyph(image)}<span><b>${label}</b><small>${desc}</small></span></button>`).join("")}
       <button class="agent core-node" aria-label="KEEL CORE" data-agent="core" aria-pressed="${selectedAgent === "core"}"></button>
-    </div><div class="core-controls"><div class="agent-detail" aria-live="polite"><b>${esc(current.label)} · ${state}</b><p class="muted">${OWNER_READONLY_BUILD ? sourceDetail(current.detail) : esc(current.detail)}</p></div>
+    </div><div class="core-controls"><div class="agent-detail" aria-live="polite"><b>${esc(current.label)} · ${state}</b><p class="muted">${esc(current.detail)}</p></div>
     <button class="mini-action core-lite" data-core-lite="1" aria-pressed="${lightCore}" aria-label="Лёгкий режим" title="Лёгкий режим">${icon("layers")}</button></div>
     <button class="mini-action agent-directory-link" data-pv="agents">Все AI-агенты</button></section>`;
 }
 function subscriptionCard() {
   if (mayAdmin()) return `<section class="card">${cardHead("Администратор", statusPill("Доступ открыт", "good"))}<p class="muted">Подписка не требуется</p><button class="ghost" style="margin-top:12px" data-pv="sub">Сведения о доступе</button></section>`;
-  const a = KeelSubscriber.read(signedOverview()?.subscriber_v1, Math.floor(Date.now()/1000))?.a;
-  const active = a?.status === "active" || a?.status === "trial";
-  return `<section class="card">${cardHead("Подписка", statusPill(!a ? "Проверяется" : a.status === "trial" ? "Бесплатный период" : active ? "Активна" : "Нет доступа", active ? "good" : "warn-tone"))}
-    <p class="muted">${a?.until ? "Действует до " + esc(new Date(a.until*1000).toLocaleString(LOC(),{timeZone:"UTC"})) + " UTC" : active ? "Доступ к настройкам AI Trading" : "Срок действия не подтверждён"}</p>
+  const a = signedOverview()?.access, active = a?.ok === true;
+  return `<section class="card">${cardHead("Подписка", statusPill(!a ? "Проверяется" : active ? "Активна" : a.status === "error" ? "Недоступна" : "Нет доступа", active ? "good" : "warn-tone"))}
+    <p class="muted">${a?.until ? "Действует до " + esc(a.until) : active ? "Доступ к настройкам AI Trading" : "Срок действия не подтверждён"}</p>
     <button class="ghost" style="margin-top:12px" data-pv="sub">Управление подпиской</button></section>`;
 }
 function allocationCard() {
@@ -1063,7 +828,7 @@ function allocationCard() {
   const sum = sumMetric(a => a.usdt_total >= 0 ? a.usdt_total : null);
   return `<section class="card">${cardHead("Распределение по биржам")}
     ${sum > 0 ? `<div class="allocation" aria-label="Доли капитала">${items.map(([,a]) => `<span style="width:${a.connected ? 100*a.usdt_total/sum : 0}%"></span>`).join("")}</div>` : ""}
-    ${items.map(([ex,a]) => `<div class="kv"><span>${aiExName(ex)}</span><b>${verifiedAccount(a) ? usdt(a.usdt_total) : a?.connected === false && a.connection_verified === true && freshData(a.as_of_ms) ? "Не подключена" : "—"}</b></div>`).join("")}</section>`;
+    ${items.map(([ex,a]) => `<div class="kv"><span>${aiExName(ex)}</span><b>${verifiedAccount(a) ? usdt(a.usdt_total) : a?.connected === false ? "Не подключена" : "—"}</b></div>`).join("")}</section>`;
 }
 function walletCard() {
   return `<section class="card wallet">${cardHead("Wallet AI", statusPill("В разработке"))}
@@ -1122,11 +887,11 @@ function analyticsPage() {
     && ["TRADE","NO_TRADE"].includes(row.outcome) && typeof row.reason === "string"
     && finite(row.at_ms) && row.at_ms > 0 && row.at_ms <= Date.now()).slice(0,20) : [];
   return pageHead("KEEL CORE","Аналитика") + `<div class="strategy-grid">
-    <section class="card">${cardHead("Показатели эффективности")}<button class="ghost" data-pv="analytics-exchange">${lang==="en"?"Extended analytics":"Расширенная аналитика"}</button>${rows.map(([label,key])=>
+    <section class="card">${cardHead("Показатели эффективности")}${rows.map(([label,key])=>
       kvText(label,finite(data?.metrics?.[key]) ? aiNum(data.metrics[key],2) : null)).join("")}</section>
     <section class="card">${cardHead("История решений KEEL CORE")}
     ${decisions.length ? `<ol class="event-list">${decisions.map(row=>`<li><div><b>${row.outcome}</b>
-      <p>${esc(row.reason)}</p><time>${esc(new Date(row.at_ms).toLocaleString(LOC()))}</time></div></li>`).join("")}</ol>`
+      <p>${esc(row.reason)}</p><time>${esc(new Date(row.at_ms).toLocaleString("ru-RU"))}</time></div></li>`).join("")}</ol>`
       : `<p class="muted">${unavailable}</p>`}</section></div>`;
 }
 const STOP_UI = {
@@ -1169,11 +934,10 @@ function riskCard() {
 }
 function marketPanel(d) {
   const coin = d?.coin;
-  const rawSignal = d?.signals?.[d.settings?.symbol];
-  const signal = rawSignal?.confirmed === true && freshData(rawSignal.ts_ms) ? rawSignal : null;
+  const signal = d?.signals?.[d.settings?.symbol];
   const points = chartData(d?.candles, "ALL", true);
   return `<section class="card">${cardHead(coin?.base ? esc(coin.base) + " / USDT" : "Рынок", statusPill(aiExName(aiEx())))}
-    <div class="kv"><span>Последняя подтверждённая цена</span><b>${usdt(coin?.confirmed === true && freshData(coin.ts_ms) ? coin.price : null)}</b></div>
+    <div class="kv"><span>Последняя подтверждённая цена</span><b>${usdt(coin?.price)}</b></div>
     ${points.length > 1 ? dataChart(points,true) : emptyBox("Подтверждённые свечи для этого инструмента недоступны.")}
     <div class="sum"><h3>Последнее решение AI</h3><p class="muted">${esc(signal?.reason || "Подтверждённое объяснение пока недоступно.")}</p>
     ${signal ? `<div class="kv"><span>Сигнал · ${aiSide(signal.side)}</span><b>${signal.allowed === true ? "Допустим к проверке" : "Отклонён"}</b></div>` : ""}</div></section>`;
@@ -1193,24 +957,16 @@ function aiPanel() {
       ${AIS.msg ? `<p class="muted" role="status">${esc(AIS.msg)}</p>` : ""}</section>
       ${aiCoinCard(d)}${aiLiveCard()}${riskCard()}</div></div>`;
 }
-const MARKET_SYMBOLS = ["BTC","ETH","SOL","BNB","XRP"];
-function ownerMarketQuotes() {
-  const view = signedOverview()?.market_quotes, venue = aiEx();
-  if (!ownerContextValid() || !["KSQUOTES_PUBLIC_CACHE", "LAB_CACHE_FIXTURE"].includes(view?.source)) return new Map();
-  const rows = confirmedRows(view).filter(q => q && q.exchange === venue && MARKET_SYMBOLS.includes(q.symbol));
-  return new Map(rows.filter(q => rows.filter(other => other.symbol === q.symbol).length === 1 && freshData(q.ts_ms)
-    && finite(q.price_usdt) && q.price_usdt > 0).map(q => [q.symbol,q]));
-}
 function marketStrip() {
   const data = signedOverview();
   const venue = aiEx();
-  const quotes = OWNER_READONLY_BUILD ? ownerMarketQuotes() : new Map(confirmedRows(data?.market_quotes).filter(q => q && q.exchange === venue && freshData(q.ts_ms)
+  const quotes = new Map(confirmedRows(data?.market_quotes).filter(q => q && q.exchange === venue && freshData(q.ts_ms)
     && finite(q.price_usdt) && q.price_usdt > 0).map(q => [q.symbol,q]));
-  const symbols = MARKET_SYMBOLS;
+  const symbols = ["BTC","ETH","SOL","BNB","XRP"];
   return `<section class="market-strip" aria-label="Котировки в USDT">${symbols.map((symbol,i) => {
     const q = quotes.get(symbol), change = q?.change_pct_24h;
     return `<div class="quote"><span class="quote-mark" aria-hidden="true" data-coin="${i%5}">${symbol.slice(0,1)}</span>
-      <div><b>${symbol}</b><span>${q ? aiNum(q.price_usdt,q.price_usdt < 1 ? 4 : 2) + " USDT · " + aiExName(venue) : OWNER_READONLY_BUILD ? "UNKNOWN" : "Нет котировки"}</span>${OWNER_READONLY_BUILD && q ? `<span><time datetime="${new Date(q.ts_ms).toISOString()}">${new Date(q.ts_ms).toISOString().slice(5,16).replace("T"," ")} UTC</time></span><span>${data.market_quotes.source === "LAB_CACHE_FIXTURE" ? (lang === "en" ? "LAB fixture" : "Фикстура LAB") : (lang === "en" ? "Public cache" : "Публичный кэш")}</span>` : ""}</div>
+      <div><b>${symbol}</b><span>${q ? aiNum(q.price_usdt,q.price_usdt < 1 ? 4 : 2) + " USDT · " + aiExName(venue) : "Нет котировки"}</span></div>
       ${finite(change) ? `<small class="${change < 0 ? "dn" : change > 0 ? "up" : "muted"}">${change > 0 ? "+" : ""}${aiNum(change,2)}%</small>` : ""}</div>`;
   }).join("")}</section>`;
 }
@@ -1224,7 +980,7 @@ function intelligenceFeed() {
       const [,label,,,,glyph] = agents.get(e.agent), date = new Date(e.ts_ms);
       const detail = [e.result,e.decision,e.reason].filter(v=>typeof v === "string" && v.trim());
       return `<li><span class="event-icon">${agentGlyph(glyph)}</span><div><div class="event-head"><b>${label}</b>
-        <time datetime="${date.toISOString()}">${date.toLocaleTimeString(LOC(),{hour:"2-digit",minute:"2-digit"})}</time></div>
+        <time datetime="${date.toISOString()}">${date.toLocaleTimeString("ru-RU",{hour:"2-digit",minute:"2-digit"})}</time></div>
         <p>${esc(e.summary)}</p>${detail.map(value=>`<p class="muted">${esc(value)}</p>`).join("")}</div></li>`;
     }).join("")}</ol>` : emptyBox("Подтверждённые события агентов пока недоступны.","pulse")}</section>`;
 }
@@ -1233,7 +989,7 @@ function activePositions() {
   const positions = accounts.flatMap(([ex,a])=>verifiedAccount(a) && Array.isArray(a.positions) ? a.positions
     .filter(p=>p && typeof p.symbol === "string" && p.symbol).map(p=>({ex,p})) : []);
   const complete = completeAccountScope();
-  const unlinked = accounts.every(([,a]) => a?.connected === false && a.connection_verified === true && freshData(a.as_of_ms));
+  const unlinked = accounts.every(([,a]) => a?.connected === false);
   const known = complete.length > 0 && complete.every(a => Array.isArray(a.positions));
   return `<section class="card positions-summary">${cardHead("Открытые позиции",icon("layers"))}
     ${positions.length ? `<ul>${positions.map(({ex,p})=>`<li><span><b>${esc(p.symbol.split("/")[0])} · ${aiSide(p.side)}</b>
@@ -1257,7 +1013,7 @@ function home() {
 }
 function port() {
   return pageHead("Состояние счетов","Портфель","Подтверждённые балансы и позиции по биржам.") + moneyMetrics(true) +
-    `<div class="split"><div class="stack">${equityCard()}${aiAccountCard(signedOverview())}${aiHistCard()}</div><div class="stack">${capitalBreakdown()}${allocationCard()}${emergencyCard()}</div></div>`;
+    `<div class="split"><div class="stack">${equityCard()}${aiAccountCard(AIS.d)}${aiHistCard()}</div><div class="stack">${capitalBreakdown()}${allocationCard()}${emergencyCard()}</div></div>`;
 }
 let tradingStrategy = "futures";
 const WORKSPACES = {
@@ -1295,30 +1051,13 @@ function tradeWorkspace(id) {
   const spec = WORKSPACES[id];
   const [, title, description, reason] = STRATEGIES.find(row => row[0] === id);
   const venues = {wallet:"Solana",funding:"Bybit / BingX",spread:"Две биржи",carry:"Spot / Futures"};
-  const preference = signedOverview()?.preferences;
-  const settings = id === "funding" && preference?.strategy === id && preference.admission === "BLOCKED"
-    && preference.execution_authorized === false ? preference.settings : null;
-  const configured = {};
-  if (settings) {
-    if (typeof settings.symbol === "string" && /^[A-Z0-9]{1,20}USDT$/.test(settings.symbol)) configured["Инструмент"] = settings.symbol;
-    if (finite(settings.max_slippage_bps) && settings.max_slippage_bps >= 0 && settings.max_slippage_bps <= 1000)
-      configured["Предел проскальзывания"] = settings.max_slippage_bps + " bps";
-    if (Array.isArray(settings.venues) && settings.venues.length === 2 && new Set(settings.venues).size === 2
-        && settings.venues.every(v => ["bybit","bingx"].includes(v))) {
-      [settings.first_leg_usdt,settings.second_leg_usdt].forEach((value,i) => {
-        if (finite(value) && value >= 1 && finite(settings.budget_usdt) && value <= settings.budget_usdt)
-          configured["Лимит " + aiExName(settings.venues[i])] = aiNum(value,2) + " USDT";
-      });
-    }
-  }
   return `<div class="split" data-workspace="${id}">
     <div class="stack"><section class="card">${cardHead(title,statusPill("BLOCKED","warn-tone"))}
       <p class="muted">${description}</p>${kvText("Область стратегии",venues[id])}
       <p class="strategy-reason">${STRATEGY_REASONS[reason]}</p>
-      ${commonArchiveDetails(id)}
     </section>
     ${spec.sections.map(([label,fields]) => `<section class="card">${cardHead(label)}
-      ${fields.map(field => kvText(field,configured[field] ?? null)).join("")}</section>`).join("")}</div>
+      ${fields.map(field => kvText(field,null)).join("")}</section>`).join("")}</div>
     <div class="stack"><section class="card">${cardHead("Капитал и риск")}
       ${kvText(id === "wallet" ? "Независимый капитал Wallet" : "Капитал стратегии",null)}
       ${kvText("Свободно",null)}${kvText("Зарезервировано",null)}
@@ -1330,57 +1069,13 @@ function tradeWorkspace(id) {
         <button disabled>Остановить новые входы</button></div>
     </section></div></div>`;
 }
-function futuresArchiveScope() {
-  const overview = signedOverview();
-  return overview?.access?.ok === false && overview.access.status === "none"
-    ? JSON.stringify([overview.settings?.exchange, overview.settings?.symbol]) : null;
-}
-function futuresArchiveCard() {
-  const snapshot = coreSnapshot(), overview = signedOverview();
-  const view = snapshot?.futures_analytics;
-  const scope = futuresArchiveScope();
-  const valid = overview && scope !== null && premium.futuresScope === scope && snapshot &&
-    view?.analysis_only === true && view.source === "SYNTHETIC_FUTURES_ARCHIVE" &&
-    view.exchange === aiEx() && view.symbol === overview.settings?.symbol &&
-    view.status === "INSUFFICIENT_DATA" && view.outcome === "NO_TRADE" && view.admission === "SHADOW_ONLY" &&
-    typeof view.trace_id === "string" && /^strategy-shadow-[0-9a-f]{64}$/.test(view.trace_id) &&
-    Number.isSafeInteger(view.as_of_ms) && view.as_of_ms > 0 && view.as_of_ms <= Date.now();
-  const heading = lang === "en" ? "Futures analytics" : "Futures-аналитика";
-  const label = lang === "en" ? "LAB archive · synthetic data" : "Архив LAB · синтетические данные";
-  return `<section class="card">${cardHead(heading)}${kvText(heading,valid ? view.status : "UNKNOWN")}
-    ${valid ? `<p class="muted">${esc(label)}</p>${kvText(lang === "en" ? "Analytical result" : "Аналитический результат",view.outcome+" / "+view.admission)}
-      ${kvText("Trace ID",view.trace_id)}${kvText("As of UTC",new Date(view.as_of_ms).toISOString())}` : ""}${commonArchiveDetails("futures")}</section>`;
-}
-function commonArchiveDetails(id) {
-  const overview = signedOverview(), view = coreSnapshot()?.common_analytics;
-  if (view === undefined) return "";
-  const label = lang === "en" ? "LAB archive · synthetic data" : "Архив LAB · синтетические данные";
-  const rows = view?.strategies?.[id];
-  const valid = (OWNER_READONLY_BUILD ? overview?.owner_readonly === true && overview.execution_authorized === false :
-    overview?.access?.ok === false && overview.access.status === "none") &&
-    view?.status === "ARCHIVE" && view.source === "SYNTHETIC_LAB_ARCHIVE" &&
-    view.analysis_only === true && view.execution_authorized === false &&
-    Array.isArray(rows) && rows.length === (["futures","wallet"].includes(id) ? 1 : 2) &&
-    rows.every(row => ["consensus","valuation","wallet"].includes(row.kind) &&
-      ["NO_TRADE","INSUFFICIENT_DATA"].includes(row.status) &&
-      typeof row.trace_id === "string" && /^(strategy-shadow-)?[0-9a-f]{64}$/.test(row.trace_id) &&
-      Number.isSafeInteger(row.as_of_ms) && row.as_of_ms === view.as_of_ms &&
-      row.as_of_ms > 0 && row.as_of_ms <= Date.now());
-  if (!valid) return kvText(label,"UNKNOWN");
-  return `<p class="muted">${esc(label)}</p>` + rows.map(row =>
-    kvText(row.kind,[row.status,row.outcome,row.admission].filter(Boolean).join(" / ")) +
-    kvText("Trace ID",row.trace_id) + kvText("As of UTC",new Date(row.as_of_ms).toISOString()) +
-    (row.kind === "valuation" ? kvText(lang === "en" ? "Estimated net" : "Чистая оценка","UNKNOWN") : "")
-  ).join("");
-}
 function ctrl() {
   return pageHead("Рабочее пространство","Торговля", "",tradingStrategy === "futures" ? statusPill(aiExName(aiEx())) : "")
     + `<section class="trade-selector chips" aria-label="Торговые направления">${STRATEGIES.map(([id,label]) =>
       `<button data-trade-strategy="${id}" aria-pressed="${id === tradingStrategy}" class="${id === tradingStrategy ? "on" : ""}">${label}</button>`).join("")}</section>`
-    + (tradingStrategy === "futures" ? `<div data-workspace="futures">${aiPanel()}${futuresArchiveCard()}</div>` : tradeWorkspace(tradingStrategy));
+    + (tradingStrategy === "futures" ? `<div data-workspace="futures">${aiPanel()}</div>` : tradeWorkspace(tradingStrategy));
 }
 document.addEventListener("click", e => {
-  if (OWNER_READONLY_BUILD) return;
   const b = e.target.closest("button"); if (!b || b.disabled) return;
   const ds = b.dataset;
   if (ds.air) { aiLoad(); return; }
@@ -1425,7 +1120,7 @@ document.addEventListener("click", e => {
   }
   else if (ds.ailive) { aiLiveSet(); return; }
   else if (ds.aiacc) { aiAccount(true); return; }
-  else if (ds.aiops) { opsToggle(); return; }
+  else if (ds.aiops) { if (AIS.ops) { AIS.ops = null; render(); } else aiOps(); return; }
   else if (ds.aixclose) {
     aiRealClose(ds.aixclose, ds.aixside || "");
     return;
@@ -1446,37 +1141,20 @@ document.addEventListener("click", e => {
   render();
 });
 
-const XC = () => currentOverview()?.settings?.exchange === "bingx" ? "bingx" : "bybit";
-const XS = () => Object.fromEntries(venues.flatMap(ex => {
-  const a = presentAccount(ex);
-  return verifiedAccount(a) ? [[ex,{kp:typeof a.mask === "string" ? a.mask : ""}]] : [];
-}));
+const XC = () => D && D.ex && D.ex.n === "bingx" ? "bingx" : "bybit";
+const XS = () => (D && D.ex && D.ex.xs) || (D && D.ex && D.ex.st ? {[XC()]: {kp: D.ex.kp, d: D.ex.d}} : {});   // все подключённые биржи
 const XN = () => XC() === "bingx" ? "BingX" : "Bybit";
 const EXS = [["BYBIT", "Bybit", "USDT Linear", "bybit"], ["BINGX", "BingX", "USDT Perpetual", "bingx"]];
 const XD = {
   bybit: {n: "Bybit", steps: `<li>В Bybit откройте профиль, затем «API» и создайте ключ (System-generated).</li><li>Права: «Контракты: ордера и позиции». <b>Вывод средств не включайте.</b> Ключ с правом вывода бот не примет.</li><li><b>Привяжите ключ к IP 70.34.209.15: без привязки бот ключ не примет.</b></li><li>Скопируйте API Key и API Secret и вставьте ниже.</li>`},
   bingx: {n: "BingX", steps: `<li>В BingX откройте раздел «Управление API» (API Management) в настройках профиля и создайте новый ключ.</li><li>Права: «Чтение» (Read) и «Perpetual Futures Trading». <b>Вывод средств и переводы не включайте.</b> Ключ с правом вывода бот не примет.</li><li><b>Привяжите ключ к IP 70.34.209.15: без привязки бот ключ не примет.</b></li><li>Переведите USDT на фьючерсный счёт (Perpetual Futures): деньги на спотовом счёте и счёте Fund бот не видит.</li><li>Скопируйте API Key и API Secret и вставьте ниже.</li>`},
 };
-const walletConnect = OWNER_READONLY_BUILD ? null : window.KeelWalletConnect?.controller({
+const walletConnect = window.KeelWalletConnect?.controller({
   authKey: aiInit,
   request: (action, body) => aiCall("/api/ai/wallet/association" + (action ? "/" + action : ""), body),
   synthetic: window.__KEEL_PREVIEW__ === true
 });
 function solanaWallets() {
-  const view = coreSnapshot()?.solana?.wallet_analytics;
-  const now = Date.now();
-  const valid = view?.analysis_only === true && view.source === "SYNTHETIC_WALLET" &&
-    ["INSUFFICIENT_DATA","NO_TRADE","RESEARCH_CANDIDATE"].includes(view.status) &&
-    typeof view.trace_id === "string" && /^[0-9a-f]{64}$/.test(view.trace_id) &&
-    Number.isSafeInteger(view.as_of_ms) && view.as_of_ms > 0 &&
-    now >= view.as_of_ms && now-view.as_of_ms < 30000;
-  clearTimeout(solanaWallets.expiryTimer);
-  if (valid) solanaWallets.expiryTimer = setTimeout(() => {
-    if (tab === "ex") render();
-  }, view.as_of_ms+30000-now);
-  const analytics = kvText(lang === "en" ? "Wallet analytics" : "Wallet-аналитика", valid ? view.status : "UNKNOWN")
-    + (valid ? kvText("Trace ID",view.trace_id) + kvText("As of UTC",new Date(view.as_of_ms).toISOString())
-      + kvText(lang === "en" ? "Evidence" : "Источник",lang === "en" ? "SYNTHETIC WALLET · analysis only" : "SYNTHETIC WALLET · только аналитика") : "");
   return `<section class="stack solana-wallets" aria-label="Solana Wallets">
     ${cardHead("Solana Wallets")}
     <div class="split">
@@ -1484,7 +1162,6 @@ function solanaWallets() {
       <section class="card">${cardHead("Торговый кошелёк WALLET AI",statusPill("BLOCKED","warn-tone"))}
         <p class="muted">Подключение пользовательского кошелька не даёт WALLET AI права торговать.</p>
         ${kvText("Статус торгового кошелька","Интеграция не допущена")}
-        ${analytics}
         ${kvText("Публичный адрес",null)}${kvText("Баланс SOL и токенов",null)}
         ${kvText("Независимый торговый капитал",null)}
         ${kvText("Автономная торговля","BLOCKED")}${kvText("Автоматическое подписание","BLOCKED")}
@@ -1499,9 +1176,9 @@ function exch() {
   const detail = XD[xv];
   if (detail) return pageHead("Биржи",detail.n,"Доступ, состояние аккаунта и права ключа.") + exDetail(xv,e);
   return pageHead("Подключения","Биржи и кошельки") + `<div class="cols">${venues.map((ex,i) => {
-    const a = presentAccount(ex), linked = a?.connection_status === "stored" && freshData(a.as_of_ms);
-    const connected = verifiedAccount(a);
-    const state = connected ? "Подключена" : a?.connected === false && a.connection_verified === true && freshData(a.as_of_ms) ? "Не подключена" : linked ? "Сохранена · ожидает проверки" : premium.errors["/api/ai/account?ex="+ex] ? "API недоступен" : "Статус неизвестен";
+    const a = presentAccount(ex), linked = a?.connection_status === "stored" || Boolean(XS()[ex]);
+    const connected = a?.connected === true && a.connection_verified !== false;
+    const state = connected ? "Подключена" : a?.connected === false ? "Не подключена" : linked ? "Сохранена · ожидает проверки" : premium.errors["/api/ai/account?ex="+ex] ? "API недоступен" : "Статус неизвестен";
     const permissions = a?.permissions;
     return `<section class="card venue-card"><div class="card-head"><div class="brand"><span class="ex-icon ${ex}">${i === 0 ? "BY" : "BX"}</span><div><h2>${aiExName(ex)}</h2><p class="muted">${EXS[i][2]}</p></div></div>${statusPill(state,connected ? "good" : "warn-tone")}</div>
       <div class="kv"><span>Аккаунт</span><b>${connected ? "Доступен" : "—"}</b></div>
@@ -1514,13 +1191,17 @@ function exch() {
 function exDetail(code, e) {
   const ok = subOk(), x = XD[code], t = x.n, k = XS()[code], mine = !!k, back = '<div class="top"><button class="back" data-xv="">‹ Биржи</button></div>';
   const account = presentAccount(code);
-  if (!verifiedAccount(account) && !(account?.connected === false && account.connection_verified === true && freshData(account.as_of_ms))) {
-    const status = account?.connection_status === "stored" && freshData(account.as_of_ms) ? "Подключение сохранено." : "Статус подключения пока недоступен.";
-    return `${back}<section class="card"><h2>${t}</h2><p class="muted">${esc(trText(status))} ${trText("Изменение ключей и проверка биржи в режиме HALTED недоступны.")}</p></section>`;
+  if (!account || account.connection_verified === false) {
+    const status = !account ? "Статус подключения пока недоступен." :
+      account.connection_status === "stored" ? "Подключение сохранено." : "Подключение не сохранено.";
+    return `${back}<section class="card"><h2>${t}</h2><p class="muted">${status} Изменение ключей и проверка биржи в режиме HALTED недоступны.</p></section>`;
   }
-  if (!ok && !e.st) return `${back}<h2>${t}</h2><button class="ghost" data-pv="sub">${lang === "en" ? "View subscription options" : "Посмотреть тарифы"}</button>`;
+  if (!ok && !e.st) return `${back}<h2 style="margin-bottom:10px">${t}</h2>
+  <div class="card plan"><div class="d">${PLAN.days} дней</div><div class="p">${PLAN.usdt} USDT</div><div class="muted">Чтобы подключить биржу, нужна подписка</div></div>
+  <button class="go" data-pay="1">Оплатить подписку</button>
+  <p class="note">${AP() ? "Оплата в USDT через @CryptoBot: бот пришлёт счёт в чат, подписка включится сама. Потом снова нажмите «📱 Приложение»: откроется подключение " + t + "." : "После оплаты откроется подключение " + t + ": ключ без права вывода средств."}</p>`;
   return `${back}<h2 style="margin-bottom:12px">${t}</h2>
-  ${!ok ? '<div class="warn">Подписка закончилась: новые реальные сделки не запускаются. Продлите подписку.</div><button class="go" data-pv="sub" style="margin-bottom:12px">Посмотреть тарифы</button>' : ""}
+  ${!ok ? '<div class="warn">Подписка закончилась: новые реальные сделки не запускаются. Продлите подписку.</div><button class="go" data-pay="1" style="margin-bottom:12px">Продлить подписку</button>' : ""}
   <div class="card"><div class="sw"><div><b>${t}</b><div class="muted">${mine ? "Подключено · ключ " + esc(k.kp) + (k.d ? " · проверен " + esc(k.d) : "") : "Не подключено"}</div></div><span class="badge ${mine ? "up" : "dn"}">${mine ? "подключено" : "нет"}</span></div></div>
   <p class="note">У каждой биржи отдельный ключ. Проверка разрешений выполняется сервером при подключении.</p>
   ${mine ? `<button class="go red" data-dx="${code}" style="margin-top:4px">Отключить ${t}</button>` : `<div class="card"><h2>Как подключить</h2>
@@ -1533,17 +1214,6 @@ function exDetail(code, e) {
 }
 
 const EN = /*EN*/{
-  "Подтверждённые данные": "Verified data",
-  "Проверено офлайн": "Verified offline",
-  "Проверено частично": "Partially verified",
-  "Заблокирован": "Blocked",
-  "Новые ордера отключены.": "New orders are disabled.",
-  "Свежие данные недоступны": "Fresh data unavailable",
-  "Нет связи": "Offline",
-  "Наблюдение": "Observing",
-  "На связи": "Online",
-  "Ограничено": "Restricted",
-  "Отключён": "Disabled",
   "# · вход": "# · entry",
   "# дней": "# days",
   "# из #": "# of #",
@@ -1603,7 +1273,6 @@ const EN = /*EN*/{
   "Вывод средств не включайте.": "Do not enable withdrawals.",
   "Выкл": "Off",
   "Выключен": "Off",
-  "Бесплатный период": "Free trial",
   "Выключить": "Turn off",
   "Выплата в USDT по запросу через службу поддержки.": "Payouts are made in USDT on request via support.",
   "Выплаты": "Payouts",
@@ -1755,9 +1424,6 @@ const EN = /*EN*/{
   "Откройте приложение в Telegram для просмотра позиций.": "Open the app in Telegram to view positions.",
   "Откройте приложение из бота": "Open the app from the bot",
   "Открытые позиции": "Open positions",
-  "Открытых позиций нет.": "No open positions.",
-  "Нет подключённых счетов.": "No connected accounts.",
-  "Сделок AI на этой бирже пока нет.": "No AI trades on this exchange yet.",
   "Открытых позиций": "Open positions",
   "Открыть портфель": "Open portfolio",
   "Открыть профиль": "Open profile",
@@ -1975,10 +1641,6 @@ function trText(s) {
     const r = trText(s.replace(/BingX/g, "Bybit"));
     if (!CYR.test(r)) return r.replace(/Bybit/g, "BingX");
   }
-  if (en === undefined && core.includes(" · ")) {
-    const parts = core.split(" · ").map(trText);
-    if (parts.every(part => !CYR.test(part))) return parts.join(" · ");
-  }
   if (en === undefined) { (window.__miss = window.__miss || new Set()).add(n.key); return s; }
   let i = 0; return s.match(/^\s*/)[0] + en.replace(/#/g, () => n.vals[i++] ?? "") + s.match(/\s*$/)[0];
 }
@@ -1987,16 +1649,7 @@ const trHtml = h => h.replace(/>([^<>]*[А-Яа-яЁё][^<>]*)</g, (m, t) => ">"
 const setApp = h => { app.innerHTML = trHtml(h); };
 function staticLang() {
   document.documentElement.lang = lang;
-  const nav = document.querySelector("nav");
-  nav.setAttribute("aria-label", trText("Основная навигация"));
-  nav.querySelectorAll("button[data-tab]").forEach(button => {
-    const label = button.lastChild;
-    const node = label?.nodeType === 1 ? label.firstChild : label;
-    if (node?.nodeType === 3) {
-      node.__ru ??= node.nodeValue;
-      node.nodeValue = trText(node.__ru);
-    }
-  });
+  document.querySelectorAll("nav button").forEach(b => { const n = b.lastChild; if (n && n.nodeType === 3) { n.__ru = n.__ru || n.nodeValue; n.nodeValue = trText(n.__ru); } });
 }
 const say = t => alert(trText(t));
 
@@ -2013,7 +1666,7 @@ const tgUser = () => {
 // Only display identity from the exact Telegram payload accepted by the signed CORE endpoint.
 const profileUser = () => {
   const auth = aiInit();
-  if (!auth || !signedOverview() || premium.auth !== auth || !freshData(premium.core?.generated_at * 1000)) return {};
+  if (!auth || premium.auth !== auth || !premium.core) return {};
   try {
     const values = new URLSearchParams(auth).getAll("user");
     if (values.length !== 1) return {};
@@ -2046,90 +1699,105 @@ const row = (ic, tone, title, sub, attr, right) => `<button class="rw" ${attr ||
 const sub = (title, inner) => `<div class="top"><button class="back" data-pv="main">‹ Профиль</button></div><h2 style="margin-bottom:10px">${title}</h2>${inner}`;
 
 const num = v => (typeof v === "number" && isFinite(v) ? v : 0);
+function refData() { const r = (D && (D.rr || (D.rf && typeof D.rf.l === "string" ? D.rf : null))) || {}; return {l: /^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=ref_\d+$/.test(r.l || "") ? r.l : "", r: num(r.r) || 5, n: num(r.n), p: num(r.p), e: num(r.e), o: num(r.o), d: num(r.d), m: num(r.m) || 5, q: num(r.q), h: Array.isArray(r.h) ? r.h.filter(x => Array.isArray(x)).slice(-4) : []}; }
+function copyText(t) {
+  try { if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(t).catch(() => {}); return true; } } catch (e) {}
+  try { const a = document.createElement("textarea"); a.value = t; a.style.cssText = "position:fixed;opacity:0"; document.body.appendChild(a); a.select(); const ok = document.execCommand("copy"); a.remove(); return ok; } catch (e) { return false; }
+}
+let commercialLinkStatus = null;
 async function refreshCommercialLink() {
-  const signed = syncOverviewSession(), generation = AIS.generation;
+  const signed = aiInit();
   commercialLinkStatus = null;
-  if (!aiInit() || !signedOverview()) return;
+  if (!signed) return;
   try {
     const result = await aiCall("/api/commercial/account");
-    if (syncOverviewSession() === signed && AIS.generation === generation && signedOverview() && pv === "commercial") {
-      commercialLinkStatus = {signed, at:Date.now(), linked: result.telegram_linked, access: result.access};
+    if (aiInit() === signed && pv === "commercial") {
+      commercialLinkStatus = {signed, linked: result.telegram_linked, access: result.access};
       render();
     }
-  } catch (e) {
-    if (syncOverviewSession() === signed && AIS.generation === generation && [401,403].includes(e.code)) syncOverviewSession(true,true);
-  }
+  } catch {}
 }
 
-function candidateOverview() {
-  const auth = aiInit();
-  syncOverviewSession();
-  return auth && !AI_PASS && auth === launchAuth ? signedOverview() : null;
-}
 function me() {
-  const u = profileUser(), nm = [u.first_name, u.last_name].filter(Boolean).join(" ").trim() || u.username || trText("Участник");
-  const ownerView = KeelSubscriber.read(signedOverview()?.subscriber_v1,Math.floor(Date.now()/1000));
-  const today = new Date().toISOString().slice(0, 10), accountAccess = ownerView?.a, adm = mayAdmin();
-  const candidate = KeelCandidate.render(pv, candidateOverview(), lang);
-  if (candidate !== null) return sub("KeelSteady AI", candidate);
+  const REF = refData(), u = profileUser(), nm = [u.first_name, u.last_name].filter(Boolean).join(" ").trim() || u.username || trText("Участник"), lc = D.lc || {rq: 0, un: ""}, ex = D.ex || {st: 0};
+  const today = new Date().toISOString().slice(0, 10), accountAccess = signedOverview()?.access, adm = mayAdmin();
   if (pv === "commercial") {
-    const access = ownerView?.a;
-    const ref = KeelSubscriber.read(candidateOverview()?.subscriber_v1, Math.floor(Date.now()/1000))?.r;
+    const access = (aiInit() && commercialLinkStatus?.signed === aiInit() ? commercialLinkStatus.access : null)
+      || signedOverview()?.access;
+    const ref = profileUser().id ? refData() : null;
     return pageHead("KeelSteady AI","Аккаунт и подписка") + `<div class="strategy-grid">
-      <section class="card">${cardHead("Подписка")}${kvText("Действует до",access?.until ? new Date(access.until*1000).toLocaleString(LOC(),{timeZone:"UTC"})+" UTC" : null)}
-        ${kvText("Текущий тариф",adm ? "Администратор" : access?.plan ?? null)}${kvText("История платежей",null)}
+      <section class="card">${cardHead("Подписка")}${kvText("Действует до",access?.until || null)}
+        ${kvText("Текущий тариф",adm ? "Администратор" : null)}${kvText("История платежей",null)}
         <button class="ghost" data-pv="sub">Управление действующей подпиской</button></section>
       <section class="card">${cardHead("Безопасность и сессии")}
         ${kvText("Вход",profileUser().id ? "Подписанная сессия Telegram" : null)}
         ${kvText("Email и выход со всех устройств","Недоступно в текущем контуре")}
-        ${kvText(lang === "en" ? "Telegram link" : "Привязка Telegram", commercialLinkStatus?.signed === aiInit() && freshData(commercialLinkStatus.at) && typeof commercialLinkStatus?.linked === "boolean"
+        ${kvText(lang === "en" ? "Telegram link" : "Привязка Telegram", commercialLinkStatus?.signed === aiInit() && typeof commercialLinkStatus?.linked === "boolean"
           ? (commercialLinkStatus.linked ? (lang === "en" ? "Linked" : "Привязан") : (lang === "en" ? "Unlinked" : "Не привязан")) : null)}
         <button class="ghost" data-sup="1">Поддержка</button></section>
       <section class="card">${cardHead("Реферальный кабинет")}
-        ${kvText("Приглашено",ref?.invited ?? null)}${kvText("Начислено",Number.isSafeInteger(ref?.earned_cents) ? KeelSubscriber.formatAmount(ref.earned_cents,lang) : null)}
+        ${kvText("Приглашено",ref?.n ?? null)}${kvText("Начислено",ref ? moneyText(ref.e) : null)}
         <button class="ghost" data-pv="ref">Открыть реферальный кабинет</button></section>
     </div>`;
   }
   if (pv === "agents") return agentDirectory();
   if (pv === "strategies") return strategyDirectory();
   if (pv === "analytics") return analyticsPage();
+  if (pv === "sub") {
+    if (adm) return sub("Подписка", `<div class="card plan"><div class="d">Администратор</div><div class="muted">Доступ без срока действия. Оплата и продление не требуются.</div></div>`);
+    const free = !lc.rq, til = accountAccess?.ok === true && accountAccess.until >= today ? accountAccess.until : "";
+    const msg = encodeURIComponent((lang === "en" ? "I would like a subscription: " + PLAN.days + " days, " + PLAN.usdt + " USDT. My ID: " : "Хочу оформить подписку: " + PLAN.days + " дней, " + PLAN.usdt + " USDT. Мой ID: ") + (uid() || ""));
+    const tri = lc.rq && lc.tr && !til ? `<div class="card"><h2>Попробуйте бесплатно</h2><p class="muted">Пробный период: настройки AI Trading и подключение бирж. Нужна подписка на наш канал в Telegram. Один раз на аккаунт.</p><button class="ghost" data-ch="1" style="margin-top:10px">Подписаться на канал</button><button class="go" data-trial="1" style="margin-top:8px">Начать пробный период</button></div>` : "";
+    return sub("Подписка", `<div class="card plan"><div class="d">${PLAN.days} дней</div><div class="p">${PLAN.usdt} USDT</div><div class="muted">${free ? "Сейчас доступ бесплатный. Платная подписка откроется позже." : adm ? "Администратор: подписка не нужна, доступ без ограничений" : til ? "Подписка активна до " + esc(til) : "Подписка не оформлена"}</div>${!free && !adm && til ? '<div class="muted" style="margin-top:6px">Разовая оплата, автопродления нет: повторных списаний не будет, после этой даты доступ закончится сам.</div><div class="muted" style="margin-top:4px">За день до окончания бот пришлёт напоминание, если включена реальная торговля.</div>' : ""}</div>
+    ${tri}
+    <div class="card"><h2>Что входит</h2>${["Настройки AI Trading для Bybit и BingX", "Просмотр позиций", "Отчёт AI", "Поддержка в Telegram"].map(t => `<div class="li"><i>✓</i><span>${t}</span></div>`).join("")}</div>
+    ${free ? "" : `<div class="card"><h2>Как работает подписка</h2>${["Подписка включается автоматически, как только @CryptoBot подтвердит оплату: писать никому не нужно.", "Оплата разовая, автопродления нет. Продление — новой оплатой: дни добавляются к текущему сроку. Бот напомнит заранее, за 3 дня и за 1 день, и в последний день.", "После окончания подписки новые сделки не открываются. Открытые позиции бот продолжает вести до закрытия: стоп и тейк стоят на бирже.", "Оплата не включает реальную торговлю. LIVE включается только после вашего отдельного подтверждения на каждой бирже, выключить можно в любой момент.", "Ключи бирж — только с правом торговли контрактами, без вывода средств и переводов, с привязкой к IP 70.34.209.15."].map(t => `<div class="li"><i>•</i><span>${t}</span></div>`).join("")}</div>`}
+    ${free ? "" : AP() ? '<div class="card"><h2>Оплата</h2><p class="muted">Оплата в USDT через @CryptoBot. Перед первым счётом бот попросит принять условия подписки. Затем пришлёт счёт в чат, а когда платёж пройдёт, подписка включится сама (оплата разовая, автопродления нет). Потом снова нажмите «📱 Приложение»: во вкладке «Биржа» откроется подключение Bybit и BingX.</p></div>' : PAY.addr ? `<div class="card"><h2>Как оплатить</h2><p class="muted">Переведите ${PLAN.usdt} USDT${PAY.net ? " в сети <span>" + esc(PAY.net) + "</span>" : ""} на адрес:</p><div class="addr">${esc(PAY.addr)}</div><button class="ghost" data-copy="1" style="margin-top:10px">Скопировать адрес</button><p class="muted" style="margin-top:10px">Затем отправьте в поддержку чек и ваш ID: ${esc(uid() || "—")}. Подписку активируют вручную.</p></div>` : '<div class="card"><p class="muted">Подписку оформляют через поддержку: напишите нам, и мы пришлём способ оплаты. Ваш ID: ' + esc(uid() || "—") + "</p></div>"}
+    ${!free && AP() ? `<button class="go" data-pay="1" style="margin-top:4px">${til ? "Продлить за " : "Оплатить "}${PLAN.usdt} USDT</button><button class="ghost" data-sup="${msg}" style="margin-top:8px">Нужна помощь с оплатой</button>` : `<button class="go" data-sup="${msg}" style="margin-top:4px">${free ? "Узнать подробнее" : til ? "Продлить подписку" : "Оформить подписку"}</button>`}`);
+  }
+  if (pv === "ref") {
+    const rf = REF, due = rf.d > 0;
+    return sub("Реферальная программа", `<div class="card plan"><div class="d">Ваше вознаграждение</div><div class="p">${rf.r}%</div><div class="muted">От каждой оплаты подписки приглашённого вами человека</div></div>
+    <div class="card"><h2>Ваша ссылка</h2>${rf.l ? `<div class="addr">${esc(rf.l)}</div>
+      <div class="chips"><button data-copy="ref">Скопировать</button><button data-share="1">Поделиться</button></div>` : '<p class="muted">Ссылка появится через минуту: бот ещё определяет своё имя. Откройте приложение заново.</p>'}</div>
+    <div class="card"><h2>Статистика</h2>
+      <div class="kv"><span>Приглашено</span><b>${rf.n}</b></div>
+      <div class="kv"><span>Оплатили подписку</span><b>${rf.p}</b></div>
+      <div class="kv"><span>Начислено</span><b>${rf.e.toFixed(2)} USDT</b></div>
+      <div class="kv"><span>Выплачено</span><b>${rf.o.toFixed(2)} USDT</b></div>
+      <div class="kv"><span>К выплате</span><b style="color:var(--gold)">${rf.d.toFixed(2)} USDT</b></div>
+      <button class="go" ${rf.q ? "disabled" : rf.d >= rf.m ? 'data-refpay="1"' : "disabled"} style="margin-top:14px">${rf.q ? "Запрос отправлен" : "Запросить выплату"}</button>
+      <p class="muted" style="margin-top:10px">${rf.q ? "<span>Запрос на</span> " + rf.q.toFixed(2) + " USDT <span>принят. Напишите в поддержку адрес USDT-кошелька и сеть: выплата придёт туда.</span>" : "<span>Минимум для выплаты:</span> " + rf.m + " USDT. <span>Выплата в USDT по запросу через службу поддержки.</span>"}</p>
+      ${rf.q ? '<button class="ghost" data-sup="1" style="margin-top:8px">Написать в поддержку</button>' : ""}</div>
+    ${rf.h.length ? `<div class="card"><h2>Выплаты</h2>${rf.h.map(x => `<div class="kv"><span>${esc(String(x[0]))}</span><b>${num(x[1]).toFixed(2)} USDT</b></div>`).join("")}</div>` : ""}
+    <div class="card"><h2>Как это работает</h2>${["Отправьте свою ссылку другу", "Друг открывает бота по ссылке в первый раз", "Когда он оплатит подписку, вам начислится " + rf.r + "% от суммы", "Начисления идут с каждой его оплаты подписки", "Приглашать самого себя нельзя"].map(t => `<div class="li"><i>✓</i><span>${t}</span></div>`).join("")}</div>`);
+  }
   if (pv === "wallet") return pageHead("Solana","Wallet AI","Обособленный контур Smart Money.") + sub("Solana Smart Money", walletCard());
   if (pv === "risk") return pageHead("Настройки допуска","Risk Manager") + riskCard();
-  const exchange = presentAccount(aiEx()), linked = verifiedAccount(exchange);
-  const preference = signedOverview()?.report_preferences?.report;
   return pageHead("Управление аккаунтом","Профиль","Подписка, уведомления и приложение.") + `<div class="split"><div class="stack"><section class="card"><div class="pf"><div class="av">${u.photo_url ? `<img src="${esc(u.photo_url)}" alt="" referrerpolicy="no-referrer" data-i="${esc(initial(nm))}" onerror="this.replaceWith(document.createTextNode(this.dataset.i))">` : esc(initial(nm))}</div><div><b>${esc(nm)}</b><div class="muted">${u.username ? "@" + esc(u.username) : "ID " + (u.id || "—")}</div></div><button class="gl" data-lang="1" aria-label="Язык / Language">${IC.globe}</button></div>
   </section>${subscriptionCard()}</div><section class="card"><h2 class="card-head">Настройки и сервисы</h2>
-  ${row("key","g",lang==="en"?"Subscriber account":"Личный кабинет",lang==="en"?"Plans and payments":"Тарифы и история оплат",'data-pv="subscriber-read"')}
-  ${row("doc","g",lang==="en"?"Notifications":"Уведомления",lang==="en"?"Events and updates":"События и обновления",'data-pv="notifications"')}
-  ${row("doc","g",lang==="en"?"Extended analytics":"Расширенная аналитика",lang==="en"?"Exchange and wallet":"Биржа и кошелёк",'data-pv="analytics-exchange"')}
-  ${adm ? row("key","g",lang==="en"?"Administration":"Панель администратора",lang==="en"?"Read only":"Только чтение",'data-pv="admin-read-overview"') : ""}
   ${row("key", "g", "Аккаунт и подписка", "Сессия, доступ и начисления", 'data-pv="commercial"')}
   ${row("ok", "g", "Risk Manager", "Профиль ограничений", 'data-pv="risk"')}
   ${row("wallet", "g", "Wallet AI", "Solana Smart Money · в разработке", 'data-pv="wallet"')}
-  ${adm ? row("ok", "g", "Администратор", "Подписка не требуется", 'data-pv="sub"') : ["active","trial"].includes(accountAccess?.status) ? row("ok", "g", accountAccess.status === "trial" ? "Бесплатный период" : "Подписка активна", accountAccess.until ? "Действует до " + esc(new Date(accountAccess.until*1000).toLocaleString(LOC(),{timeZone:"UTC"})+" UTC") : "Доступ подтверждён", 'data-pv="sub"') : row("x", "r", "Подписка", accountAccess?.status === "expired" ? "Срок действия истёк" : "Статус доступа не подтверждён", 'data-pv="sub"')}
-  ${row("gift", "y", "Реферальная программа", (lang === "en" ? "20% of the first payment" : "20% от первой оплаты"), 'data-pv="ref"')}
-  ${row("doc", preference === true ? "g" : "", "Ежедневный отчёт", preference === true ? "Включён · 11:00 UTC+5" : preference === false ? "Выключен" : unavailable, typeof preference === "boolean" ? 'data-rep="1"' : "", typeof preference === "boolean" ? `<span class="act">${preference ? "Выключить" : "Включить"}</span>` : "")}
+  ${adm ? row("key", "g", "Администрирование", "Панель в Telegram", 'data-admin="1"') : ""}
+  ${adm ? row("ok", "g", "Администратор", "Подписка не требуется", 'data-pv="sub"') : accountAccess?.ok === true ? row("ok", "g", "Подписка активна", accountAccess.until ? "Действует до " + esc(accountAccess.until) : "Доступ подтверждён", 'data-pv="sub"') : row("x", "r", "Подписка", accountAccess?.status === "expired" ? "Срок действия истёк" : "Статус доступа не подтверждён", 'data-pv="sub"')}
+  ${row("gift", "y", "Реферальная программа", REF.r + "% от оплаты подписки друзей", 'data-pv="ref"')}
+  ${row("doc", D.rep ? "g" : "", "Ежедневный отчёт", D.rep ? "Включён · 11:00 UTC+5" : "Выключен", 'data-rep="1"', `<span class="act">${D.rep ? "Выключить" : "Включить"}</span>`)}
   ${row("tg", "y", "Наш канал в Telegram", "Новости и обновления: подпишитесь", 'data-ch="1"')}
   ${row("chat", "", "Служба поддержки", "Написать в Telegram", 'data-sup="1"')}
   <div class="lab">Ваши данные</div>
   ${row("globe", "y", "Язык / Language", "Русский · English", 'data-lang="1"', "")}
   ${row("tg", "y", "Telegram", u.username ? "@" + esc(u.username) : "ID " + (u.id || "—"), "", u.id ? '<span class="act" style="color:var(--up)">Привязан ✓</span>' : "")}
-  ${row("key", linked ? "g" : "", linked ? aiExName(aiEx()) : "Биржа", linked ? "Подключена" : unavailable, `data-xv="${linked ? aiEx() : ""}"`, linked ? "" : '<span class="act">Настроить</span>')}
+  ${row("key", ex.st ? "g" : "", ex.st ? XN() : "Биржа", ex.st ? "Ключ " + esc(ex.kp) + " подключён" : "Не подключён", `data-xv="${ex.st ? XC() : ""}"`, ex.st ? "" : '<span class="act">Настроить</span>')}
   </section></div>`;
 }
 
 function setNavAvatar() {
-  if (OWNER_READONLY_BUILD) return;
   const u = profileUser(), sv = document.querySelector("nav [data-tab=me] svg");
   if (!u.photo_url || !sv) return;
-  navAvatarTemplate = sv.cloneNode(true);
-  const auth=aiInit(), generation=AIS.generation;
   const im = new Image();   // сначала загружаем, и только потом меняем значок: при ошибке остаётся обычный значок
   im.className = "navav"; im.alt = ""; im.referrerPolicy = "no-referrer";
-  im.onload = () => {
-    if (syncOverviewSession() !== auth || AIS.generation !== generation || profileUser().photo_url !== u.photo_url) return;
-    const s = document.querySelector("nav [data-tab=me] svg"); if (s) s.replaceWith(im);
-  };
+  im.onload = () => { const s = document.querySelector("nav [data-tab=me] svg"); if (s) s.replaceWith(im); };
   im.src = u.photo_url;
 }
 
@@ -2163,10 +1831,9 @@ function drawer() {
       row("ok","g","AI-агенты","Состояние компонентов KEEL CORE",'data-pv="agents"') +
       row("doc","g","Аналитика","Решения и показатели",'data-pv="analytics"') +
       row("wallet","g","Wallet AI","Solana Smart Money",'data-pv="wallet"') + row("ok","g","Risk Manager","Ограничения и профиль",'data-pv="risk"') +
-      row("doc","g","Подписка",lang==="en"?"Plans and payments":"Тарифы и история оплат",'data-pv="sub"') + row("gift","g","Реферальная программа","Ваша ссылка и начисления",'data-pv="ref"') +
-      row("chat","g","Поддержка","Telegram",'data-sup="1"') + (admin ? row("key","g","Администрирование","Только чтение",'data-admin="1"') : "")
+      row("doc","g","Подписка","Оплата и продление",'data-pv="sub"') + row("gift","g","Реферальная программа","Ваша ссылка и начисления",'data-pv="ref"') +
+      row("chat","g","Поддержка","Telegram",'data-sup="1"') + (admin ? row("key","g","Администрирование","Панель Telegram",'data-admin="1"') : "")
       : `<div class="stack">${emergencyCard()}${Object.keys(premium.errors).length ? '<div class="notice"><p>Часть данных недоступна. Проверьте соединение и обновите состояние.</p></div>' : ""}
-        <button class="ghost" data-pv="notifications">${lang==="en"?"All notifications":"Все уведомления"}</button>
         <p class="muted">Параметры ежедневного отчёта доступны в профиле.</p><button class="ghost" data-tab="me">Открыть профиль</button></div>`}</aside>`;
 }
 document.addEventListener("keydown", event => {
@@ -2182,8 +1849,6 @@ document.addEventListener("keydown", event => {
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
 });
 function render() {
-  syncOverviewSession();
-  opsSync();
   document.querySelectorAll("nav button[data-tab]").forEach(b => {
     const active = b.dataset.tab === tab;
     b.classList.toggle("on", active);
@@ -2193,41 +1858,19 @@ function render() {
   if (navBrand && !navBrand.innerHTML) navBrand.innerHTML = brand();
   if (!D) return;
   const navAccess = document.getElementById("nav-access");
-  if (OWNER_READONLY_BUILD ? !ownerContextValid() : launchAuth !== (aiInit() || AI_PASS)) {
-    if (OWNER_READONLY_BUILD) rejectOwnerContext();
+  if (launchAuth !== (aiInit() || AI_PASS)) {
     if (navAccess) navAccess.innerHTML = "";
     walletConnect?.reset();
-    setApp(OWNER_READONLY_BUILD ? pageHead("KeelSteady AI","READ-ONLY · HALTED · EXECUTOR OFF") + `<p role="status" class="muted">${lang === "en" ? "Session unavailable. Reopen KeelSteady from Telegram." : "Сессия недоступна. Откройте KeelSteady заново из Telegram."}</p>` : '<section class="card"><h1>Сессия изменилась</h1><p class="muted">Откройте KeelSteady заново из Telegram.</p></section>');
-    return;
-  }
-  if (OWNER_READONLY_BUILD) {
-    if (navAccess) navAccess.innerHTML = "";
-    const overview = signedOverview();
-    const archiveLabel = lang === "en" ? "LAB archive · synthetic data" : "Архив LAB · синтетические данные";
-    const readOnlyLabel = "READ-ONLY · HALTED · EXECUTOR OFF";
-    const verified = !!aiInit() && !AI_PASS && launchAuth === aiInit() && overview?.owner_readonly === true && overview.execution_authorized === false;
-    if (!verified) {
-      setApp(pageHead("KeelSteady AI",readOnlyLabel) + ownerFreshnessNotice() + `<section class="card">${kvText(archiveLabel,"UNKNOWN")}${ownerProofControl()}</section>`);
-      return;
-    }
-    let content;
-    if (tab === "home") content = marketStrip() + `<div class="home-primary">${coreCard()}${agentDirectory()}</div>`;
-    else if (tab === "port") content = pageHead("Состояние счетов","Портфель") + moneyMetrics(true) + `<section class="card">${kvText(archiveLabel,"UNKNOWN")}</section>`;
-    else if (tab === "ctl") content = pageHead("Рабочее пространство","Торговля") + `<section class="trade-selector chips" aria-label="Торговые направления">${STRATEGIES.map(([id,label]) => `<button data-trade-strategy="${id}" aria-pressed="${id === tradingStrategy}" class="${id === tradingStrategy ? "on" : ""}">${label}</button>`).join("")}</section><section class="card" data-workspace="${tradingStrategy}">${commonArchiveDetails(tradingStrategy) || kvText(archiveLabel,"UNKNOWN")}</section>`;
-    else if (tab === "ex") content = pageHead("Площадки","Биржи и кошельки") + `<section class="card">${["Bybit","BingX","WEEX","Bitunix","BloFin","XT.COM","OKX","Phantom","Solflare","Backpack","Jupiter Wallet","OKX Web3 Wallet","Trust Wallet"].map(name=>kvText(name,"UNKNOWN")).join("")}</section>`;
-    else content = pageHead("KeelSteady AI","Профиль") + `<section class="card">${kvText("Вход","Подписанная сессия Telegram")}${kvText("Подписка","UNKNOWN") }<button class="ghost" data-lang="1">${lang === "en" ? "Russian" : "English"}</button></section>`;
-    setApp(`<div class="card"><p>${readOnlyLabel}</p><p class="muted">${lang === "en" ? "Analytical archive · synthetic LAB data" : "Аналитический архив · синтетические данные LAB"}</p></div>` + ownerFreshnessNotice() + content);
+    setApp('<section class="card"><h1>Сессия изменилась</h1><p class="muted">Откройте KeelSteady заново из Telegram.</p></section>');
     return;
   }
   if (navAccess) {
     const canAdmin = mayAdmin();
     const content = subscriptionCard() + `<div class="rail-tools"><button class="icon-btn" data-panel="menu" aria-label="Настройки и меню">${icon("menu")}</button>
       ${canAdmin ? `<button class="ghost" data-admin="1">${icon("shield")} Админ</button>` : ""}</div>`;
-    const localized = trHtml(content);
-    if (navAccess.innerHTML !== localized) navAccess.innerHTML = localized;
+    if (navAccess.innerHTML !== content) navAccess.innerHTML = content;
   }
   setApp(shellBar() + staleBar() + (tab === "home" ? home() : tab === "port" ? port() : tab === "ctl" ? ctrl() : tab === "ex" ? exch() : me()) + '<p class="note">Это не финансовый совет. Результаты торговли не гарантируют прибыль.</p>' + drawer());
-  if (tab === "me") KeelCandidate.draw(document.getElementById("app"),pv,candidateOverview());
   const walletHost = document.getElementById("wallet-connect-mount");
   if (walletHost) walletConnect?.mount(walletHost, document.documentElement.lang);
   if (tab !== "ex" || !xv) setTimeout(refreshPremium,30);
@@ -2236,14 +1879,6 @@ function render() {
 document.addEventListener("click", async e => {
   const b = e.target.closest("button"); if (!b || b.disabled) return;
   const d = b.dataset;
-  if (OWNER_READONLY_BUILD) {
-    if (d.tab && ["home","port","ctl","ex","me"].includes(d.tab)) tab=d.tab;
-    else if (tab === "ctl" && STRATEGIES.some(([id])=>id===d.tradeStrategy)) tradingStrategy=d.tradeStrategy;
-    else if (d.lang) { lang=lang==="en"?"ru":"en";try{localStorage.setItem("ks_lang",lang);}catch(_){}staticLang(); }
-    else if (d.agent && AGENTS.some(([id])=>id===d.agent)) selectedAgent=d.agent;
-    else return;
-    window.scrollTo(0,0);render();return;
-  }
   if (tab === "ctl" && STRATEGIES.some(([id]) => id === d.tradeStrategy)) {
     tradingStrategy = d.tradeStrategy;
     render();
@@ -2265,12 +1900,10 @@ document.addEventListener("click", async e => {
   else if (d.xv !== undefined) { tab = "ex"; xv = d.xv; }
   else if (d.pv) { panel = ""; tab = "me"; pv = d.pv; if (pv === "commercial") void refreshCommercialLink(); }
   else if (d.stop) { const [scope, id] = d.stop.split(":"); return sendEmergencyStop(scope, +id); }
-  else if (d.rep) {
-    const report = signedOverview()?.report_preferences?.report;
-    if (typeof report === "boolean") return sendBot({a:"report",on:!report});
-    return;
-  }
-  else if (d.pay || d.refpay || d.trial) { tab = "me"; pv = "subscriber-read"; }
+  else if (d.rep) return sendBot({a: "report", on: !D.rep});
+  else if (d.trial) return sendBot({a: "trial"});
+  else if (d.refpay) return sendBot({a: "refpay"});
+  else if (d.pay) { if (AP()) return sendBot({a: "pay"}); tab = "me"; pv = "sub"; }
   else if (d.refresh) return sendBot({a: "refresh"});
   else if (d.cx) {
     const kField = document.getElementById("ak"), sField = document.getElementById("as");
@@ -2285,8 +1918,10 @@ document.addEventListener("click", async e => {
     if (await aiConfirm(`Отключить ${aiExName(n)}?`)) return sendBot({a: "disconnect", n});
     return;
   }
-  else if (d.admin && mayAdmin()) { panel=""; tab="me"; pv="admin-read-overview"; }
+  else if (d.admin && mayAdmin()) return say("Откройте /admin в личном чате с ботом.");
   else if (d.lang) { lang = lang === "en" ? "ru" : "en"; try { localStorage.setItem("ks_lang", lang); } catch (_) {} staticLang(); }
+  else if (d.copy) { if (d.copy === "ref") copyText(refData().l); return; }
+  else if (d.share) { const link = refData().l; if (link && T()) T().openTelegramLink("https://t.me/share/url?url=" + encodeURIComponent(link)); return; }
   else if (d.ch || d.sup) {
     const link = d.ch ? CHANNEL : "https://t.me/" + SUPPORT + (d.sup.length > 1 ? "?text=" + d.sup : "");
     if (T()) T().openTelegramLink(link); return;
@@ -2296,40 +1931,20 @@ document.addEventListener("click", async e => {
   window.scrollTo(0, 0); render();
 });
 
-window.addEventListener("storage", event => {
-  if (event.key !== "ks_lang" || (event.newValue !== "en" && event.newValue !== "ru") || lang === event.newValue) return;
-  lang = event.newValue;
-  staticLang();
-  if (D) render();
-  else if (bootNotice) setApp(bootNotice);
-});
 const guessLang = () => { const c = (tgUser().language_code || "").slice(0, 2); return c === "" || ["ru", "uk", "be", "kk"].includes(c) ? "ru" : "en"; };
 (async () => {
   try {
     if (!lang) lang = guessLang();
     staticLang();
-    if (OWNER_READONLY_BUILD) {
-      launchAuth = aiInit();
-      if (!launchAuth || AI_PASS) {
-        bootNotice='<div class="card"><h2>Откройте приложение из бота</h2><p class="muted">UNKNOWN</p></div>';
-        setApp(bootNotice);return;
-      }
-      D = {}; // Launch readiness only. Never read untrusted query portfolio data in this profile.
-      render();
-      await ownerRefresh(true);
-      return;
-    }
     const q = new URLSearchParams(location.search).get("d");
     if (!q) {
-      bootNotice = '<div class="card"><h2>Откройте приложение из бота</h2><p class="muted">Отправьте боту /app, затем нажмите кнопку KeelSteady.</p></div>';
-      setApp(bootNotice);
+      setApp('<div class="card"><h2>Откройте приложение из бота</h2><p class="muted">Отправьте боту /app, затем нажмите кнопку KeelSteady.</p></div>');
       return;
     }
     launchAuth = aiInit() || AI_PASS;
     const data = await decode(q);
     if (launchAuth !== (aiInit() || AI_PASS)) {
-      bootNotice = '<section class="card"><h1>Сессия изменилась</h1><p class="muted">Откройте KeelSteady заново из Telegram.</p></section>';
-      setApp(bootNotice);
+      setApp('<section class="card"><h1>Сессия изменилась</h1><p class="muted">Откройте KeelSteady заново из Telegram.</p></section>');
       return;
     }
     if (!data || typeof data !== "object" || Array.isArray(data) ||
@@ -2341,8 +1956,8 @@ const guessLang = () => { const c = (tgUser().language_code || "").slice(0, 2); 
     D = null;
     const navAccess = document.getElementById("nav-access");
     if (navAccess) navAccess.innerHTML = "";
-    bootNotice = '<div class="card"><h2>Не удалось прочитать данные</h2><p class="muted">Обновите Telegram и снова нажмите «📱 Приложение» в боте.</p></div>';
-    try { setApp(bootNotice); } catch (_) { app.innerHTML = bootNotice; }
+    const notice = '<div class="card"><h2>Не удалось прочитать данные</h2><p class="muted">Обновите Telegram и снова нажмите «📱 Приложение» в боте.</p></div>';
+    try { setApp(notice); } catch (_) { app.innerHTML = notice; }
   }
 })();
 </script>
